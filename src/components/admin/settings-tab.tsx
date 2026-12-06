@@ -1,337 +1,248 @@
 "use client"
 
-import { useState } from "react"
+import { useMemo, useState } from "react"
+import { useRouter } from "next/navigation"
+import { toast } from "sonner"
 import { updateEventStatus, updateEventSettings, deleteEvent } from "@/app/actions/events"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle, CardFooter } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { toast } from "sonner"
-import { Copy, Check, Globe, Lock, Trash2, Settings, Utensils, FileText, Gift, PartyPopper } from "lucide-react"
-import { useRouter } from "next/navigation"
 import { Textarea } from "@/components/ui/textarea"
+import { cn } from "@/lib/utils"
+import { CopyLinkButton, guestUrl } from "./copy-link-button"
+import { STATUS_LABEL, type EventStatusValue } from "./status-pill"
+
+function Section({ title, description, children }: { title: string; description: string; children: React.ReactNode }) {
+    return (
+        <section className="flex flex-wrap gap-x-10 gap-y-5 border-b border-[#eeeeec] py-9 last:border-b-0">
+            <div className="max-w-[300px] flex-[1_1_240px]">
+                <h2 className="text-base font-medium">{title}</h2>
+                <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">{description}</p>
+            </div>
+            <div className="min-w-0 flex-[999_1_420px]">{children}</div>
+        </section>
+    )
+}
+
+function Field({ id, label, hint, className, children }: { id: string; label: React.ReactNode; hint?: string; className?: string; children: React.ReactNode }) {
+    return (
+        <div className={cn("flex min-w-0 flex-[1_1_240px] flex-col gap-2", className)}>
+            <Label htmlFor={id}>{label}</Label>
+            {children}
+            {hint && <p className="text-[13px] text-muted-foreground">{hint}</p>}
+        </div>
+    )
+}
+
+function Segmented<T extends string>({ label, value, options, onChange, disabled }: {
+    label: string
+    value: T
+    options: { value: T; label: string }[]
+    onChange: (v: T) => void
+    disabled?: boolean
+}) {
+    return (
+        <div role="radiogroup" aria-label={label} className="inline-flex flex-wrap gap-1 rounded-full bg-secondary p-1">
+            {options.map((o) => (
+                <button
+                    key={o.value}
+                    type="button"
+                    role="radio"
+                    aria-checked={value === o.value}
+                    disabled={disabled}
+                    onClick={() => onChange(o.value)}
+                    className={cn(
+                        "h-9 rounded-full px-4 text-sm font-medium transition-colors disabled:opacity-60",
+                        value === o.value ? "bg-white text-ink shadow-[0_1px_3px_rgba(0,0,0,0.12)]" : "text-[#555] hover:text-ink"
+                    )}
+                >
+                    {o.label}
+                </button>
+            ))}
+        </div>
+    )
+}
 
 export function SettingsTab({ event }: { event: any }) {
-    const [copied, setCopied] = useState(false)
+    const router = useRouter()
     const [isDeleting, setIsDeleting] = useState(false)
     const [isSaving, setIsSaving] = useState(false)
-    const [formData, setFormData] = useState({
+    const [status, setStatus] = useState<EventStatusValue>(event.status)
+    const [statusPending, setStatusPending] = useState(false)
+
+    const initial = useMemo(() => ({
         title: event.title,
         restaurantName: event.restaurantName || "",
         showPrices: event.showPrices,
         spiceScale: event.spiceScale,
-        pdfHeaderTitle: (event as any).pdfHeaderTitle || "New Party Order",
-        pdfAddress: (event as any).pdfAddress || "",
-        pdfReportTitle: (event as any).pdfReportTitle || "MASTER ORDER SUMMARY",
-        pdfRestaurantLabel: (event as any).pdfRestaurantLabel || "Restaurant",
-        pdfSectionTitle: (event as any).pdfSectionTitle || "DETAILED ORDERS",
+        pdfHeaderTitle: event.pdfHeaderTitle || "New Party Order",
+        pdfAddress: event.pdfAddress || "",
+        pdfReportTitle: event.pdfReportTitle || "MASTER ORDER SUMMARY",
+        pdfRestaurantLabel: event.pdfRestaurantLabel || "Restaurant",
+        pdfSectionTitle: event.pdfSectionTitle || "DETAILED ORDERS",
         vipName: event.vipName || "",
-        vipMessage: event.vipMessage || ""
-    })
-    const router = useRouter()
+        vipMessage: event.vipMessage || "",
+    }), [event])
 
-    const guestUrl = `${typeof window !== "undefined" ? window.location.origin : ""}/e/${event.slug}`
+    const [formData, setFormData] = useState(initial)
+    const [saved, setSaved] = useState(initial)
+    const dirty = JSON.stringify(formData) !== JSON.stringify(saved)
+    const set = <K extends keyof typeof formData>(key: K, value: (typeof formData)[K]) =>
+        setFormData((f) => ({ ...f, [key]: value }))
 
     const handleSave = async () => {
         setIsSaving(true)
         try {
             await updateEventSettings(event.id, formData as any)
+            setSaved(formData)
             toast.success("Settings saved")
+            router.refresh()
         } catch (error) {
-            toast.error("Failed to save settings")
+            toast.error("Couldn’t save settings")
         } finally {
             setIsSaving(false)
         }
     }
 
-    const copyToClipboard = () => {
-        navigator.clipboard.writeText(guestUrl)
-        setCopied(true)
-        setTimeout(() => setCopied(false), 2000)
-        toast.success("Guest link copied to clipboard")
+    const handleStatus = async (next: EventStatusValue) => {
+        if (next === status) return
+        const prev = status
+        setStatus(next)
+        setStatusPending(true)
+        try {
+            await updateEventStatus(event.id, next)
+            toast.success(next === "PUBLISHED" ? "Now taking orders" : next === "LOCKED" ? "Orders closed" : "Moved back to draft")
+            router.refresh()
+        } catch (error) {
+            setStatus(prev)
+            toast.error("Couldn’t change the status")
+        } finally {
+            setStatusPending(false)
+        }
     }
 
     const handleDelete = async () => {
-        if (confirm("Are you sure you want to delete this event? This action cannot be undone.")) {
-            setIsDeleting(true)
-            try {
-                await deleteEvent(event.id)
-                router.push("/admin")
-                toast.success("Event deleted")
-            } catch (error) {
-                toast.error("Failed to delete event")
-            } finally {
-                setIsDeleting(false)
-            }
+        if (!confirm(`Delete “${event.title}”? The menu, guest link and every order will be removed. This can’t be undone.`)) return
+        setIsDeleting(true)
+        try {
+            await deleteEvent(event.id)
+            toast.success("Event deleted")
+            router.push("/admin")
+        } catch (error) {
+            toast.error("Couldn’t delete the event")
+            setIsDeleting(false)
         }
     }
 
     return (
-        <div className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-700 max-w-4xl mx-auto">
-            {/* 🔗 GUEST LINK SECTION */}
-            <Card className="border-none shadow-[0_8px_30px_rgb(0,0,0,0.04)] ring-1 ring-slate-200/50 overflow-hidden rounded-3xl bg-white">
-                <CardHeader className="p-8 pb-4">
-                    <div className="flex items-center gap-3 mb-1">
-                        <div className="h-10 w-10 rounded-2xl bg-indigo-50 flex items-center justify-center">
-                            <Globe className="h-5 w-5 text-indigo-600" />
+        <div className="pb-24">
+            <Section title="Guest link & status" description="Share the link once you’re taking orders. Close the event to stop new orders.">
+                <div className="flex flex-col gap-4">
+                    <div className="flex flex-wrap gap-2">
+                        <div className="flex h-11 min-w-0 flex-[1_1_280px] items-center truncate rounded-xl bg-panel px-3.5 text-sm text-[#555]" suppressHydrationWarning>
+                            {guestUrl(event.slug)}
                         </div>
+                        <CopyLinkButton slug={event.slug} label="Copy link" />
+                    </div>
+                    <Segmented<EventStatusValue>
+                        label="Event status"
+                        value={status}
+                        disabled={statusPending}
+                        onChange={handleStatus}
+                        options={(["DRAFT", "PUBLISHED", "LOCKED"] as EventStatusValue[]).map((s) => ({ value: s, label: STATUS_LABEL[s] }))}
+                    />
+                    <p className="text-[13px] text-muted-foreground">
+                        {status === "DRAFT" && "Only you can open the guest link while the event is a draft."}
+                        {status === "PUBLISHED" && "Guests can open the link and place or change orders."}
+                        {status === "LOCKED" && "Guests can still see the menu, but can’t place new orders."}
+                    </p>
+                </div>
+            </Section>
+
+            <Section title="General" description="What guests see at the top of the menu.">
+                <div className="flex flex-wrap gap-4">
+                    <Field id="title" label="Display title">
+                        <Input id="title" value={formData.title} onChange={(e) => set("title", e.target.value)} />
+                    </Field>
+                    <Field id="restaurantName" label="Restaurant">
+                        <Input id="restaurantName" value={formData.restaurantName} placeholder="Optional" onChange={(e) => set("restaurantName", e.target.value)} />
+                    </Field>
+                </div>
+            </Section>
+
+            <Section title="Guest experience" description="How the menu behaves on guests’ phones.">
+                <div className="flex flex-col">
+                    <div className="flex items-center justify-between gap-4 border-b border-hair pb-[18px]">
                         <div>
-                            <CardTitle className="text-xl font-black text-slate-900">Guest Invitation Link</CardTitle>
-                            <CardDescription className="text-sm font-medium text-slate-400">Guests use this link to access your menu and place orders.</CardDescription>
+                            <Label htmlFor="showPrices">Show prices</Label>
+                            <p className="mt-0.5 text-sm text-muted-foreground">Hide them if you’re paying for everyone.</p>
                         </div>
+                        <Switch id="showPrices" checked={formData.showPrices} onCheckedChange={(v) => set("showPrices", v)} />
                     </div>
-                </CardHeader>
-                <CardContent className="p-8 pt-0">
-                    <div className="flex gap-3 p-2 bg-slate-50 border border-slate-100 rounded-[1.25rem]">
-                        <div className="relative flex-1">
-                            <Input
-                                value={guestUrl}
-                                readOnly
-                                className="h-12 border-none bg-transparent pl-4 font-black text-indigo-600 focus-visible:ring-0 shadow-none text-sm"
-                            />
-                        </div>
-                        <Button
-                            onClick={copyToClipboard}
-                            className={`h-12 px-6 rounded-xl font-black text-[11px] uppercase tracking-widest transition-all active:scale-95 shadow-lg ${copied ? "bg-emerald-500 shadow-emerald-100" : "bg-indigo-600 shadow-indigo-100 hover:bg-indigo-700"
-                                }`}
-                        >
-                            {copied ? (
-                                <span className="flex items-center gap-2"><Check className="h-4 w-4" /> Copied</span>
-                            ) : (
-                                <span className="flex items-center gap-2"><Copy className="h-4 w-4" /> Copy Link</span>
-                            )}
-                        </Button>
-                    </div>
-                </CardContent>
-                <CardFooter className="bg-slate-50/50 px-8 py-5 border-t border-slate-100 flex flex-wrap gap-3">
-                    {event.status !== "PUBLISHED" && (
-                        <Button
-                            onClick={() => updateEventStatus(event.id, "PUBLISHED")}
-                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-black text-[11px] uppercase tracking-widest h-10 px-6 rounded-xl shadow-lg shadow-emerald-50 transition-all active:scale-95"
-                        >
-                            Go Live Now
-                        </Button>
-                    )}
-                    {event.status === "PUBLISHED" && (
-                        <Button
-                            onClick={() => updateEventStatus(event.id, "LOCKED")}
-                            variant="outline"
-                            className="border-slate-200 bg-white text-rose-600 hover:bg-rose-50 hover:border-rose-100 font-black text-[11px] uppercase tracking-widest h-10 px-6 rounded-xl transition-all active:scale-95 gap-2"
-                        >
-                            <Lock className="h-3.5 w-3.5" />
-                            Lock Orders
-                        </Button>
-                    )}
-                    {event.status !== "DRAFT" && (
-                        <Button
-                            onClick={() => updateEventStatus(event.id, "DRAFT")}
-                            variant="ghost"
-                            className="text-slate-400 hover:text-slate-900 font-black text-[11px] uppercase tracking-widest h-10 px-6 rounded-xl transition-all"
-                        >
-                            Back to Draft
-                        </Button>
-                    )}
-                </CardFooter>
-            </Card>
-
-            {/* 🛠️ CORE SETTINGS SECTION */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                <Card className="border-none shadow-sm ring-1 ring-slate-200/50 rounded-3xl bg-white overflow-hidden">
-                    <CardHeader className="p-8 pb-4">
-                        <div className="flex items-center gap-3">
-                            <div className="h-9 w-9 rounded-xl bg-orange-50 flex items-center justify-center">
-                                <Settings className="h-4 w-4 text-orange-600" />
-                            </div>
-                            <CardTitle className="text-lg font-black text-slate-900">General</CardTitle>
-                        </div>
-                    </CardHeader>
-                    <CardContent className="p-8 pt-0 space-y-6">
-                        <div className="space-y-2">
-                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 pl-1">Display Title</Label>
-                            <Input
-                                value={formData.title}
-                                onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                                className="h-11 rounded-xl border-slate-200 font-bold focus:ring-indigo-500"
-                            />
-                        </div>
-                        <div className="space-y-2">
-                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 pl-1">Restaurant Name</Label>
-                            <Input
-                                value={formData.restaurantName}
-                                onChange={(e) => setFormData({ ...formData, restaurantName: e.target.value })}
-                                className="h-11 rounded-xl border-slate-200 font-bold focus:ring-indigo-500"
-                                placeholder="Optional"
-                            />
-                        </div>
-                    </CardContent>
-                </Card>
-
-                <Card className="border-none shadow-sm ring-1 ring-slate-200/50 rounded-3xl bg-white overflow-hidden">
-                    <CardHeader className="p-8 pb-4">
-                        <div className="flex items-center gap-3">
-                            <div className="h-9 w-9 rounded-xl bg-purple-50 flex items-center justify-center">
-                                <Utensils className="h-4 w-4 text-purple-600" />
-                            </div>
-                            <CardTitle className="text-lg font-black text-slate-900">Experience</CardTitle>
-                        </div>
-                    </CardHeader>
-                    <CardContent className="p-8 pt-0 space-y-6">
-                        <div className="flex items-center justify-between p-4 rounded-2xl bg-slate-50 border border-slate-100">
-                            <div className="space-y-0.5">
-                                <Label className="text-[11px] font-black uppercase tracking-widest text-slate-900">Show Prices</Label>
-                                <p className="text-[10px] text-slate-400 font-bold">Visibility on guest menu</p>
-                            </div>
-                            <Switch
-                                checked={formData.showPrices}
-                                onCheckedChange={(checked) => setFormData({ ...formData, showPrices: checked })}
-                            />
-                        </div>
-
-                        <div className="space-y-2">
-                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 pl-1">Spice Scale Preferences</Label>
-                            <Select
-                                value={formData.spiceScale}
-                                onValueChange={(val: any) => setFormData({ ...formData, spiceScale: val })}
-                            >
-                                <SelectTrigger className="h-11 rounded-xl border-slate-200 font-bold">
-                                    <SelectValue placeholder="Select scale" />
-                                </SelectTrigger>
-                                <SelectContent className="rounded-2xl border-slate-100 shadow-xl">
-                                    <SelectItem value="GERMAN" className="font-bold py-3">German Scale</SelectItem>
-                                    <SelectItem value="INDIAN" className="font-bold py-3">Indian Scale</SelectItem>
-                                </SelectContent>
-                            </Select>
-                        </div>
-                    </CardContent>
-                </Card>
-            </div>
-
-            {/* 🎂 CELEBRATION SETTINGS SECTION */}
-            <Card className="border-none shadow-sm ring-1 ring-slate-200/50 rounded-3xl bg-white overflow-hidden">
-                <CardHeader className="p-8 pb-4">
-                    <div className="flex items-center gap-3">
-                        <div className="h-10 w-10 rounded-2xl bg-pink-50 flex items-center justify-center">
-                            <PartyPopper className="h-5 w-5 text-pink-600" />
-                        </div>
+                    <div className="flex flex-wrap items-center justify-between gap-4 pt-[18px]">
                         <div>
-                            <CardTitle className="text-xl font-black text-slate-900">Celebration & Surprises</CardTitle>
-                            <CardDescription className="text-sm font-medium text-slate-400">Personalize the experience for the guest of honor.</CardDescription>
+                            <div className="text-sm font-medium">Spice scale</div>
+                            <p className="mt-0.5 text-sm text-muted-foreground">Which scale guests pick their heat from.</p>
                         </div>
-                    </div>
-                </CardHeader>
-                <CardContent className="p-8 pt-0 space-y-8">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-                        <div className="space-y-3">
-                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Celebration Name (VIP)</Label>
-                            <div className="relative">
-                                <Gift className="absolute left-4 top-3.5 h-4 w-4 text-pink-300" />
-                                <Input
-                                    value={formData.vipName}
-                                    onChange={(e) => setFormData({ ...formData, vipName: e.target.value })}
-                                    className="h-11 border-slate-200 rounded-xl shadow-sm font-bold focus:ring-pink-500 pl-11 text-slate-900"
-                                    placeholder="e.g. Alex"
-                                />
-                            </div>
-                            <p className="text-[10px] text-slate-400 font-bold px-1 italic">When this name is entered during checkout, the celebration triggers! ✨</p>
-                        </div>
-                        <div className="space-y-3">
-                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Special Message</Label>
-                            <Textarea
-                                value={formData.vipMessage}
-                                onChange={(e) => setFormData({ ...formData, vipMessage: e.target.value })}
-                                className="min-h-[100px] border-slate-200 rounded-2xl shadow-sm font-medium focus:ring-pink-500 text-slate-700 bg-slate-50/50"
-                                placeholder="Happy Birthday Alex! You're the best! 🎂🥳"
-                            />
-                        </div>
-                    </div>
-                </CardContent>
-            </Card>
-
-            {/* 📝 PDF CUSTOMIZATION SECTION */}
-            <Card className="border-none shadow-sm ring-1 ring-slate-200/50 rounded-[2.5rem] bg-white overflow-hidden">
-                <CardHeader className="p-10 pb-6 border-b border-slate-50">
-                    <div className="flex items-center gap-4">
-                        <div className="h-12 w-12 rounded-2xl bg-indigo-50 flex items-center justify-center">
-                            <FileText className="h-6 w-6 text-indigo-600" />
-                        </div>
-                        <div>
-                            <CardTitle className="text-2xl font-black text-slate-900">PDF Report Brand</CardTitle>
-                            <CardDescription className="text-sm font-medium text-slate-400">Configure how specifically your generated PDF reports look.</CardDescription>
-                        </div>
-                    </div>
-                </CardHeader>
-                <CardContent className="p-10 space-y-8">
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
-                        <div className="space-y-3">
-                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Main Header Title (Top Left)</Label>
-                            <Input
-                                value={formData.pdfHeaderTitle}
-                                onChange={(e) => setFormData({ ...formData, pdfHeaderTitle: e.target.value })}
-                                className="h-12 border-slate-200 rounded-2xl shadow-sm font-black focus:ring-indigo-600 text-slate-900"
-                                placeholder="e.g. New Party Order"
-                            />
-                        </div>
-                        <div className="space-y-3">
-                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Sub-Title / Document Name</Label>
-                            <Input
-                                value={formData.pdfReportTitle}
-                                onChange={(e) => setFormData({ ...formData, pdfReportTitle: e.target.value })}
-                                className="h-12 border-slate-200 rounded-2xl shadow-sm font-black focus:ring-indigo-600 text-slate-900"
-                                placeholder="e.g. MASTER ORDER SUMMARY"
-                            />
-                        </div>
-                    </div>
-
-                    <div className="space-y-3">
-                        <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Business Address (Shown in Header)</Label>
-                        <Input
-                            value={formData.pdfAddress}
-                            onChange={(e) => setFormData({ ...formData, pdfAddress: e.target.value })}
-                            className="h-12 border-slate-200 rounded-2xl shadow-sm font-bold focus:ring-indigo-600 text-slate-900"
-                            placeholder="e.g. 123 Gourmet Way, Stuttgart, Germany"
+                        <Segmented<"GERMAN" | "INDIAN">
+                            label="Spice scale"
+                            value={formData.spiceScale}
+                            onChange={(v) => set("spiceScale", v)}
+                            options={[{ value: "GERMAN", label: "German" }, { value: "INDIAN", label: "Indian" }]}
                         />
                     </div>
+                </div>
+            </Section>
 
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
-                        <div className="space-y-3">
-                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Restaurant Label</Label>
-                            <Input
-                                value={formData.pdfRestaurantLabel}
-                                onChange={(e) => setFormData({ ...formData, pdfRestaurantLabel: e.target.value })}
-                                className="h-12 border-slate-200 rounded-2xl shadow-sm font-bold focus:ring-indigo-600 text-slate-900"
-                            />
-                        </div>
-                        <div className="space-y-3">
-                            <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 ml-1">Sections Heading</Label>
-                            <Input
-                                value={formData.pdfSectionTitle}
-                                onChange={(e) => setFormData({ ...formData, pdfSectionTitle: e.target.value })}
-                                className="h-12 border-slate-200 rounded-2xl shadow-sm font-bold focus:ring-indigo-600 text-slate-900"
-                            />
-                        </div>
-                    </div>
-                </CardContent>
-                <CardFooter className="bg-slate-50/50 p-10 py-6 border-t border-slate-100 flex justify-between items-center">
-                    <Button
-                        onClick={handleSave}
-                        disabled={isSaving}
-                        className="h-14 px-10 rounded-[1.25rem] bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[12px] uppercase tracking-widest shadow-xl shadow-indigo-100 transition-all active:scale-95 disabled:opacity-50"
-                    >
-                        {isSaving ? "Saving System..." : "Apply All Changes"}
-                    </Button>
-                    <Button
-                        variant="ghost"
-                        className="h-12 px-6 rounded-xl text-rose-500 hover:text-rose-600 hover:bg-rose-50 font-black text-[11px] uppercase tracking-widest flex items-center gap-2"
-                        onClick={handleDelete}
-                        disabled={isDeleting}
-                    >
-                        <Trash2 className="h-4 w-4" />
-                        Delete Permanently
-                    </Button>
-                </CardFooter>
-            </Card>
+            <Section title="Celebration" description="When the guest of honour checks out with this name, they see your personal message.">
+                <div className="flex flex-col gap-4">
+                    <Field id="vipName" label="Guest of honour" className="max-w-[320px]">
+                        <Input id="vipName" value={formData.vipName} placeholder="e.g. Alex" onChange={(e) => set("vipName", e.target.value)} />
+                    </Field>
+                    <Field id="vipMessage" label="Message">
+                        <Textarea id="vipMessage" rows={3} value={formData.vipMessage} placeholder="Happy Birthday Alex! You’re the best!" onChange={(e) => set("vipMessage", e.target.value)} />
+                    </Field>
+                </div>
+            </Section>
+
+            <Section title="Kitchen PDF" description="The header and labels printed on the exported order summary.">
+                <div className="flex flex-wrap gap-4">
+                    <Field id="pdfHeaderTitle" label="Header title">
+                        <Input id="pdfHeaderTitle" value={formData.pdfHeaderTitle} onChange={(e) => set("pdfHeaderTitle", e.target.value)} />
+                    </Field>
+                    <Field id="pdfReportTitle" label="Document title">
+                        <Input id="pdfReportTitle" value={formData.pdfReportTitle} onChange={(e) => set("pdfReportTitle", e.target.value)} />
+                    </Field>
+                    <Field id="pdfAddress" label={<>Business address <span className="font-normal text-label">· optional</span></>} className="basis-full">
+                        <Input id="pdfAddress" value={formData.pdfAddress} placeholder="e.g. 123 Gourmet Way, Stuttgart" onChange={(e) => set("pdfAddress", e.target.value)} />
+                    </Field>
+                    <Field id="pdfRestaurantLabel" label="Restaurant label">
+                        <Input id="pdfRestaurantLabel" value={formData.pdfRestaurantLabel} onChange={(e) => set("pdfRestaurantLabel", e.target.value)} />
+                    </Field>
+                    <Field id="pdfSectionTitle" label="Section heading">
+                        <Input id="pdfSectionTitle" value={formData.pdfSectionTitle} onChange={(e) => set("pdfSectionTitle", e.target.value)} />
+                    </Field>
+                </div>
+            </Section>
+
+            <Section title="Delete event" description="Removes the menu, the guest link and every order. This can’t be undone.">
+                <Button variant="destructive" onClick={handleDelete} disabled={isDeleting}>
+                    {isDeleting ? "Deleting…" : "Delete event…"}
+                </Button>
+            </Section>
+
+            {/* Save bar */}
+            <div className={cn(
+                "sticky bottom-4 z-10 ml-auto flex w-fit items-center gap-3 rounded-full border border-[#ececea] bg-white/95 py-1.5 pr-1.5 pl-5 shadow-[0_16px_40px_-16px_rgba(0,0,0,0.25)] backdrop-blur transition-opacity",
+                dirty ? "opacity-100" : "pointer-events-none opacity-0"
+            )} aria-hidden={!dirty}>
+                <span className="text-sm text-muted-foreground">Unsaved changes</span>
+                <Button variant="ghost" onClick={() => setFormData(saved)} tabIndex={dirty ? 0 : -1}>Discard</Button>
+                <Button onClick={handleSave} disabled={isSaving} tabIndex={dirty ? 0 : -1}>
+                    {isSaving ? "Saving…" : "Save changes"}
+                </Button>
+            </div>
         </div>
     )
 }

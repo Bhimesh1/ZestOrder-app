@@ -6,11 +6,10 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Badge } from "@/components/ui/badge"
 import { updateCategory, createCategory, deleteCategory } from "@/app/actions/category"
 import { toast } from "sonner"
 import { useRouter } from "next/navigation"
-import { Trash2, Plus, Save, Edit2, Eye, EyeOff } from "lucide-react"
+import { Trash2, Plus, Check, Pencil, Eye, EyeOff } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { DeleteCategoryDialog } from "./delete-category-dialog"
 
@@ -94,65 +93,69 @@ export function CategoryManager({ eventId, categories, isOpen, onOpenChange, ini
         }
     }
 
+    const iconBtn = "size-9 rounded-[10px] text-quiet hover:bg-secondary hover:text-ink"
+
     return (
         <Dialog open={isOpen} onOpenChange={onOpenChange}>
-            <DialogContent className="sm:max-w-2xl bg-white rounded-[2.5rem] p-0 overflow-hidden shadow-2xl border-none">
-                <DialogHeader className="p-10 pb-4">
-                    <DialogTitle className="text-3xl font-black text-slate-900">Manage Categories</DialogTitle>
-                    <DialogDescription className="font-bold text-slate-400 text-lg">
-                        Rename or change the hierarchy of your menu categories.
+            <DialogContent className="flex max-h-[90vh] w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-[640px]">
+                <DialogHeader className="border-b border-[#eeeeec] px-8 pt-7 pb-5 text-left">
+                    <DialogTitle className="text-2xl">Categories</DialogTitle>
+                    <DialogDescription className="mt-1.5">
+                        Rename categories, nest them, or hide them from guests.
                     </DialogDescription>
                 </DialogHeader>
 
-                <div className="px-10 py-6 max-h-[50vh] overflow-y-auto space-y-4 no-scrollbar">
+                <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-8 py-3">
+                    {categories.length === 0 && !isAdding && (
+                        <p className="py-6 text-muted-foreground">No categories yet. They’re created when you import a menu, or you can add one here.</p>
+                    )}
                     {categories.map((cat) => (
                         <div
                             key={cat.id}
                             id={`cat-${cat.id}`}
                             className={cn(
-                                "p-4 rounded-2xl border transition-all flex items-center justify-between gap-4",
-                                cat.id === initialCategoryId
-                                    ? "bg-indigo-50 border-indigo-200 ring-2 ring-indigo-500/20 shadow-sm"
-                                    : "bg-slate-50 border-slate-100"
+                                "-mx-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border-b border-hair px-3 py-3 last-of-type:border-b-0",
+                                cat.id === initialCategoryId && "bg-panel"
                             )}
                         >
-                            <div className="flex-1 flex items-center gap-4">
+                            <div className={cn("min-w-0 flex-1", cat.parentId && "pl-5")}>
                                 {editingCatId === cat.id ? (
                                     <Input
                                         value={editName}
                                         onChange={(e) => setEditName(e.target.value)}
-                                        className="h-10 bg-white border-slate-200 rounded-xl font-bold text-slate-700"
+                                        onKeyDown={(e) => {
+                                            if (e.key === "Enter") handleUpdate(cat.id, { name: editName })
+                                            if (e.key === "Escape") { e.stopPropagation(); setEditingCatId(null) }
+                                        }}
+                                        aria-label="Category name"
+                                        className="h-10"
                                         autoFocus
                                     />
                                 ) : (
-                                    <div className="flex flex-col">
-                                        <span className="font-black text-slate-800 tracking-tight flex items-center gap-2">
+                                    <div>
+                                        <div className={cn("flex items-center gap-2 text-sm font-medium", cat.isHidden && "text-quiet")}>
                                             {cat.name}
-                                            {cat.parentId && (
-                                                <Badge variant="outline" className="text-[8px] font-black text-indigo-400 border-indigo-100 bg-indigo-50/50">
-                                                    SUB
-                                                </Badge>
-                                            )}
-                                        </span>
+                                            {cat.isHidden && <EyeOff className="size-3.5" strokeWidth={1.6} aria-label="Hidden" />}
+                                        </div>
                                         {cat.parentId && (
-                                            <span className="text-[9px] font-bold text-slate-400 uppercase tracking-widest mt-0.5">
-                                                Under {categories.find(c => c.id === cat.parentId)?.name || "Main"}
-                                            </span>
+                                            <div className="mt-0.5 text-[13px] text-label">
+                                                in {categories.find(c => c.id === cat.parentId)?.name || "Main"}
+                                            </div>
                                         )}
                                     </div>
                                 )}
                             </div>
 
-                            <div className="flex items-center gap-3">
+                            <div className="flex items-center gap-1">
                                 <Select
                                     value={cat.parentId || "none"}
                                     onValueChange={(val) => handleUpdate(cat.id, { parentId: val === "none" ? null : val })}
                                 >
-                                    <SelectTrigger className="w-[180px] bg-white border-slate-200 rounded-xl font-bold text-slate-600 h-10 px-4">
-                                        <SelectValue placeholder="Parent Category" />
+                                    <SelectTrigger className="h-9 w-[168px]" aria-label={`Parent of ${cat.name}`}>
+                                        <SelectValue placeholder="Top level" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="none">Main Category</SelectItem>
+                                        <SelectItem value="none">Top level</SelectItem>
                                         {categories.filter(c => c.id !== cat.id && !c.parentId).map((p) => (
                                             <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
                                         ))}
@@ -161,49 +164,48 @@ export function CategoryManager({ eventId, categories, isOpen, onOpenChange, ini
 
                                 <Button
                                     size="icon" variant="ghost"
-                                    className={cn("h-10 w-10 rounded-xl transition-colors", cat.isHidden ? "text-amber-500 hover:bg-amber-50" : "text-slate-400 hover:text-indigo-600 hover:bg-indigo-50")}
+                                    className={iconBtn}
                                     onClick={() => handleUpdate(cat.id, { isHidden: !cat.isHidden })}
+                                    aria-label={cat.isHidden ? `Show ${cat.name} to guests` : `Hide ${cat.name} from guests`}
+                                    title={cat.isHidden ? "Show to guests" : "Hide from guests"}
                                 >
-                                    {cat.isHidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                    {cat.isHidden ? <EyeOff className="size-4" strokeWidth={1.6} /> : <Eye className="size-4" strokeWidth={1.6} />}
                                 </Button>
 
-                                <div className="flex gap-1">
-                                    {editingCatId === cat.id ? (
-                                        <Button size="icon" variant="ghost" className="h-10 w-10 text-emerald-500 hover:bg-emerald-50 rounded-xl" onClick={() => handleUpdate(cat.id, { name: editName })}>
-                                            <Save className="h-4 w-4" />
-                                        </Button>
-                                    ) : (
-                                        <Button size="icon" variant="ghost" className="h-10 w-10 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl" onClick={() => {
-                                            setEditingCatId(cat.id);
-                                            setEditName(cat.name);
-                                        }}>
-                                            <Edit2 className="h-4 w-4" />
-                                        </Button>
-                                    )}
-                                    <Button size="icon" variant="ghost" className="h-10 w-10 text-slate-400 hover:text-red-500 hover:bg-red-50 rounded-xl" onClick={() => handleDeleteClick(cat.id)}>
-                                        <Trash2 className="h-4 w-4" />
+                                {editingCatId === cat.id ? (
+                                    <Button size="icon" variant="ghost" className={iconBtn} onClick={() => handleUpdate(cat.id, { name: editName })} aria-label="Save name" title="Save">
+                                        <Check className="size-4" strokeWidth={1.8} />
                                     </Button>
-                                </div>
+                                ) : (
+                                    <Button size="icon" variant="ghost" className={iconBtn} onClick={() => { setEditingCatId(cat.id); setEditName(cat.name) }} aria-label={`Rename ${cat.name}`} title="Rename">
+                                        <Pencil className="size-4" strokeWidth={1.6} />
+                                    </Button>
+                                )}
+                                <Button size="icon" variant="ghost" className={cn(iconBtn, "hover:bg-[#fbf1ef] hover:text-danger")} onClick={() => handleDeleteClick(cat.id)} aria-label={`Delete ${cat.name}`} title="Delete">
+                                    <Trash2 className="size-4" strokeWidth={1.6} />
+                                </Button>
                             </div>
                         </div>
                     ))}
 
                     {isAdding ? (
-                        <div className="p-4 bg-indigo-50/50 rounded-2xl border border-indigo-100 border-dashed space-y-4 animate-in fade-in zoom-in-95 duration-200">
-                            <div className="flex gap-4">
+                        <div className="mt-3 flex flex-col gap-3 rounded-2xl bg-panel p-4">
+                            <div className="flex flex-wrap gap-2">
                                 <Input
-                                    placeholder="New Category Name..."
+                                    placeholder="Category name"
+                                    aria-label="New category name"
                                     value={newName}
                                     onChange={(e) => setNewName(e.target.value)}
-                                    className="flex-1 h-10 bg-white border-indigo-100 rounded-xl font-bold"
+                                    onKeyDown={(e) => { if (e.key === "Enter") handleCreate() }}
+                                    className="h-10 min-w-0 flex-[1_1_200px]"
                                     autoFocus
                                 />
                                 <Select value={editParentId} onValueChange={setEditParentId}>
-                                    <SelectTrigger className="w-[180px] h-10 bg-white border-indigo-100 rounded-xl font-bold">
-                                        <SelectValue placeholder="Parent (Optional)" />
+                                    <SelectTrigger className="h-10 w-[168px] bg-background" aria-label="Parent category">
+                                        <SelectValue placeholder="Top level" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="none">Main Category</SelectItem>
+                                        <SelectItem value="none">Top level</SelectItem>
                                         {categories.filter(c => !c.parentId).map((cat) => (
                                             <SelectItem key={cat.id} value={cat.id}>{cat.name}</SelectItem>
                                         ))}
@@ -211,27 +213,19 @@ export function CategoryManager({ eventId, categories, isOpen, onOpenChange, ini
                                 </Select>
                             </div>
                             <div className="flex justify-end gap-2">
-                                <Button variant="ghost" size="sm" onClick={() => setIsAdding(false)} className="font-bold">Cancel</Button>
-                                <Button size="sm" onClick={handleCreate} className="bg-indigo-600 hover:bg-indigo-700 text-white font-black px-6 rounded-xl transition-all active:scale-95">
-                                    Create Category
-                                </Button>
+                                <Button variant="ghost" size="sm" onClick={() => setIsAdding(false)}>Cancel</Button>
+                                <Button size="sm" onClick={handleCreate} disabled={!newName.trim()}>Add category</Button>
                             </div>
                         </div>
                     ) : (
-                        <Button
-                            variant="ghost"
-                            onClick={() => setIsAdding(true)}
-                            className="w-full h-14 border-2 border-dashed border-slate-200 rounded-2xl text-slate-400 font-bold hover:border-indigo-200 hover:text-indigo-400 hover:bg-indigo-50/30 transition-all gap-2"
-                        >
-                            <Plus className="h-5 w-5" />
-                            Add New Category
+                        <Button variant="ghost" onClick={() => setIsAdding(true)} className="mt-2 -ml-3 self-start">
+                            <Plus strokeWidth={1.8} />
+                            Add category
                         </Button>
                     )}
                 </div>
-                <DialogFooter className="bg-slate-50 p-8 border-t rounded-b-[2.5rem]">
-                    <Button variant="outline" onClick={() => onOpenChange(false)} className="w-full h-12 border-slate-200 rounded-xl font-bold text-slate-600 hover:bg-white shadow-sm">
-                        Close Manager
-                    </Button>
+                <DialogFooter className="border-t border-[#eeeeec] px-8 py-5">
+                    <Button variant="outline" onClick={() => onOpenChange(false)}>Done</Button>
                 </DialogFooter>
             </DialogContent>
 

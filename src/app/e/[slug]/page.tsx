@@ -3,7 +3,7 @@ import { notFound } from "next/navigation"
 import { GuestMenuClient } from "@/components/guest/guest-menu-client"
 import { auth } from "@/auth"
 
-export default async function GuestEventPage({ params }: { params: { slug: string } }) {
+export default async function GuestEventPage({ params }: { params: Promise<{ slug: string }> }) {
     const { slug } = await params
     const session = await auth()
 
@@ -43,13 +43,14 @@ export default async function GuestEventPage({ params }: { params: { slug: strin
     }
 
     return (
-        <div className="min-h-screen bg-slate-50">
+        <div className="min-h-dvh bg-background">
             <GuestMenuClient
                 eventSlug={event.slug}
                 eventName={event.title}
                 restaurantName={event.restaurantName}
                 showPrices={event.showPrices}
                 eventSpiceScale={event.spiceScale}
+                status={event.status}
                 categories={event.categories}
                 menuItems={event.categories.flatMap(c => c.items)}
                 bundles={event.bundles}

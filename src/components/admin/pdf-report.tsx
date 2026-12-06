@@ -291,7 +291,7 @@ export function MasterOrderPDF({ event, totals, orders }: any) {
                 </View>
 
                 <Text style={styles.footer} fixed>
-                    Generated for {event.title} • PartyOrderApp Express
+                    Generated for {event.title} • ZestOrder Express
                 </Text>
             </Page>
         </Document>

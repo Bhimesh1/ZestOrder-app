@@ -1,8 +1,9 @@
 import { useState, useEffect } from "react"
 import { PDFDownloadLink } from "@react-pdf/renderer"
-import { MasterOrderPDF } from "./pdf-report"
-import { Button } from "@/components/ui/button"
 import { Download } from "lucide-react"
+import { MasterOrderPDF } from "./pdf-report"
+import { Button, buttonVariants } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 
 export function PDFDownloadButton({ event, totals, orders }: any) {
     const [isClient, setIsClient] = useState(false)
@@ -13,8 +14,9 @@ export function PDFDownloadButton({ event, totals, orders }: any) {
 
     if (!isClient) {
         return (
-            <Button disabled className="bg-emerald-600 opacity-50">
-                Loading Export...
+            <Button disabled>
+                <Download strokeWidth={1.8} />
+                Export PDF
             </Button>
         )
     }
@@ -29,15 +31,13 @@ export function PDFDownloadButton({ event, totals, orders }: any) {
             key={downloadKey}
             document={<MasterOrderPDF event={event} totals={totals} orders={orders} />}
             fileName={fileName}
+            className={cn(buttonVariants())}
         >
             {({ loading }) => (
-                <Button
-                    disabled={loading}
-                    className="bg-emerald-600 hover:bg-emerald-700 font-bold gap-2 shadow-lg shadow-emerald-100 h-11 px-8"
-                >
-                    <Download className="h-4 w-4" />
-                    {loading ? "Generating Master PDF..." : "Export Master PDF"}
-                </Button>
+                <>
+                    <Download strokeWidth={1.8} />
+                    {loading ? "Preparing PDF…" : "Export PDF"}
+                </>
             )}
         </PDFDownloadLink>
     )

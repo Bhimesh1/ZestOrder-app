@@ -1,21 +1,23 @@
 "use client"
 
-import { useState, useRef, useEffect, Fragment } from "react"
+import { useState, useRef, useEffect, useMemo, Fragment } from "react"
 import { MenuItem } from "@prisma/client"
 import { Button } from "@/components/ui/button"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog"
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
-import { Badge } from "@/components/ui/badge"
+import { Switch } from "@/components/ui/switch"
 import { Label } from "@/components/ui/label"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-import { Plus, Trash2, Edit2, Search, Utensils, Coffee, FileUp, Leaf, ShieldAlert, CheckCircle, Save, Download, XCircle, AlertCircle, RotateCcw, Eye, EyeOff } from "lucide-react"
+import { Plus, Trash2, Pencil, Search, FileUp, AlertCircle, Eye, EyeOff, Copy, X, Sparkles } from "lucide-react"
 import { deleteMenuItem, deleteAllMenuItems, addMenuItem, updateMenuItem, importMenuFromJson, getMenuJson, deleteCategory as deleteCategoryFromMenu } from "@/app/actions/menu"
 import { getCategories, updateCategory, createCategory, deleteCategory } from "@/app/actions/category"
 import { extractTextFromPDF } from "@/app/actions/pdf"
 import { menuJsonSchema } from "@/lib/validations"
+import { AI_MENU_PROMPT, menuTextToJson, normalizeMenuJson, parseMenuJson, type NormalizedMenu } from "@/lib/menu-import"
+import { readMenuPhotos, unsupportedPhoto } from "@/lib/ocr"
+import { readMenuWithAi } from "@/lib/menu-ai-client"
 import { toast } from "sonner"
 import { useRouter } from "next/navigation"
 import { cn } from "@/lib/utils"
@@ -39,10 +41,14 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
     const [selectedCategoryId, setSelectedCategoryId] = useState<string | undefined>()
     const [isAddOpen, setIsAddOpen] = useState(false)
     const [isDeletingAll, setIsDeletingAll] = useState(false)
-    const [bulkMode, setBulkMode] = useState<"text" | "json">("text")
+    const [bulkMode, setBulkMode] = useState<"text" | "json">("text") // how importText is parsed
+    const [importTab, setImportTab] = useState<"ai" | "json">("ai")
     const [validationErrors, setValidationErrors] = useState<any[]>([])
     const fileInputRef = useRef<HTMLInputElement>(null)
+    const photoInputRef = useRef<HTMLInputElement>(null)
+    const [readingStatus, setReadingStatus] = useState<string | null>(null)
     const jsonInputRef = useRef<HTMLInputElement>(null)
+    const aiInputRef = useRef<HTMLInputElement>(null)
 
     // Deletion states
     const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false)
@@ -157,21 +163,86 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
 
     const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0]
+        e.target.value = "" // allow choosing the same file again
         if (!file) return
 
         setIsImporting(true)
+        setReadingStatus("Reading the PDF…")
         const formData = new FormData()
         formData.append("file", file)
 
         try {
             const text = await extractTextFromPDF(formData)
+            if (!text.replace(/--\s*\d+\s*of\s*\d+\s*--/g, "").trim()) {
+                toast.error("This PDF is a scan with no text in it. Use “Choose PDF or photos” above: the AI can read scans.")
+                return
+            }
             setImportText(text)
             setBulkMode("text")
-            toast.success("Text extracted from PDF! Review and click Import.")
+            setImportTab("ai")
+            toast.success("Text pulled from the PDF. Check it, then import.")
         } catch (error) {
-            toast.error("Failed to extract text from PDF")
+            toast.error("Couldn’t read that PDF")
         } finally {
             setIsImporting(false)
+            setReadingStatus(null)
+        }
+    }
+
+    const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(e.target.files ?? [])
+        e.target.value = ""
+        if (files.length === 0) return
+
+        if (files.some(unsupportedPhoto)) {
+            toast.error("iPhone HEIC photos can’t be read here. Export them as JPG, or set the camera to “Most compatible”.")
+            return
+        }
+
+        setIsImporting(true)
+        try {
+            const text = await readMenuPhotos(files, setReadingStatus)
+            if (!text.trim()) {
+                toast.error("Couldn’t find any text in that photo. Try a sharper, straight-on shot.")
+                return
+            }
+            // Each new batch of photos is added below what's already there
+            setImportText((prev) => (prev.trim() && bulkMode === "text" ? `${prev.trim()}\n\n${text}` : text))
+            setBulkMode("text")
+            setImportTab("ai")
+            const count = menuTextToJson(text).items.length
+            toast.success(count > 0
+                ? `Read ${count} ${count === 1 ? "dish" : "dishes"} from the ${files.length === 1 ? "photo" : "photos"}. Check the text, then import.`
+                : "Text read from the photo. Check it, then import.")
+        } catch (error) {
+            console.error("Photo reading failed:", error)
+            toast.error("Couldn’t read the photo. Check your connection and try again.")
+        } finally {
+            setIsImporting(false)
+            setReadingStatus(null)
+        }
+    }
+
+    const handleAiUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = Array.from(e.target.files ?? [])
+        e.target.value = ""
+        if (files.length === 0) return
+
+        setIsImporting(true)
+        setValidationErrors([])
+        try {
+            const result = await readMenuWithAi(files, setReadingStatus)
+            if (!result.ok) {
+                toast.error(result.error, { duration: 8000 })
+                return
+            }
+            setImportText(result.json)
+            setBulkMode("json")
+            setImportTab("ai")
+            toast.success("Menu read. Check the dishes, then import.")
+        } finally {
+            setIsImporting(false)
+            setReadingStatus(null)
         }
     }
 
@@ -179,14 +250,22 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
         const file = e.target.files?.[0]
         if (!file) return
 
+        e.target.value = "" // allow choosing the same file again
+        if (file.size > 5 * 1024 * 1024) {
+            toast.error("That file is over 5 MB. Is it the right one?")
+            return
+        }
         const reader = new FileReader()
         reader.onload = (event) => {
-            if (event.target?.result) {
-                setImportText(event.target.result as string)
+            if (typeof event.target?.result === "string") {
+                setImportText(event.target.result)
                 setBulkMode("json")
-                toast.success("JSON loaded from file!")
+                setImportTab("json")
+                setValidationErrors([])
+                toast.success(`Loaded ${file.name}`)
             }
         }
+        reader.onerror = () => toast.error("Couldn’t read that file")
         reader.readAsText(file)
     }
 
@@ -221,73 +300,40 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
 
         try {
             if (bulkMode === "json") {
-                const parsed = JSON.parse(importText)
-                const res = await importMenuFromJson(eventId, parsed)
+                const parsed = parseMenuJson(importText)
+                if (!parsed.ok) {
+                    setValidationErrors([{ path: ["json"], message: parsed.error }])
+                    toast.error("Couldn’t read the JSON")
+                    return
+                }
+                const res = await importMenuFromJson(eventId, parsed.data)
 
                 if (res.errorType === "SCHEMA") {
                     setValidationErrors(res.issues)
-                    toast.error("Validation failed during import")
+                    toast.error("Some fields don’t match the menu format")
                 } else if (res.errorType) {
                     toast.error(res.message || "Import failed")
                 } else {
-                    toast.success("Menu imported and normalized successfully!")
+                    toast.success(jsonCheck?.ok ? `Imported ${jsonCheck.items} dishes` : "Menu imported")
+                    setImportText("")
                     setIsBulkImportOpen(false)
                     router.refresh()
                 }
             } else {
-                // Convert text to JSON format
-                const items = importText.split('\n')
-                    .map(line => line.trim())
-                    .filter(line => line.length > 0)
-                    .map(line => {
-                        const parts = line.split('\t');
-                        if (parts.length < 2) return null;
-                        return {
-                            code: parts[0].trim(),
-                            name: parts[1].trim(),
-                            price: parts[2] ? parseFloat(parts[2].replace(/[^\d.]/g, '')) : 0,
-                            category: parts[3] || "General"
-                        };
-                    })
-                    .filter(Boolean);
-
-                if (items.length === 0) {
-                    toast.error("No valid items found in text (Expected: Code [Tab] Name [Tab] Price)");
-                    return;
+                const json = menuTextToJson(importText)
+                if (json.items.length === 0) {
+                    toast.error("No dishes found. Put one dish per line, like “101. Butter Chicken 14,50”.")
+                    return
                 }
 
-                // Group by category to create categories list
-                const categoryNames = Array.from(new Set(items.map(i => i!.category)));
-                const categories = categoryNames.map((name, i) => ({
-                    id: name.toLowerCase().replace(/\s+/g, '-'),
-                    name,
-                    sort: i,
-                    type: "FOOD"
-                }));
-
-                const formattedJson = {
-                    restaurant: "Imported Menu",
-                    categories,
-                    items: items.map(item => ({
-                        code: item!.code,
-                        name: item!.name,
-                        price: item!.price,
-                        categoryId: item!.category.toLowerCase().replace(/\s+/g, '-'),
-                        description: "",
-                        diet: { veg: false, vegan: false },
-                        options: [],
-                        images: []
-                    })),
-                    bundles: []
-                };
-
-                const res = await importMenuFromJson(eventId, formattedJson);
+                const res = await importMenuFromJson(eventId, json)
                 if (res.errorType) {
-                    toast.error(res.message || "Import failed");
+                    toast.error(res.message || "Import failed")
                 } else {
-                    toast.success(`Successfully imported ${items.length} items via JSON conversion`);
-                    setIsBulkImportOpen(false);
-                    router.refresh();
+                    toast.success(`Imported ${json.items.length} dishes`)
+                    setImportText("")
+                    setIsBulkImportOpen(false)
+                    router.refresh()
                 }
             }
         } catch (error: any) {
@@ -304,6 +350,7 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
             if (json) {
                 setImportText(JSON.stringify(json, null, 2))
                 setBulkMode("json")
+                setImportTab("json")
                 toast.success("Loaded saved JSON")
             } else {
                 toast.info("No saved JSON found")
@@ -368,480 +415,486 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
         return a.localeCompare(b)
     })
 
+    const [activeCat, setActiveCat] = useState<string | null>(null)
+
+    // Live check of what the import will do
+    const jsonCheck = useMemo(() => {
+        if (bulkMode !== "json" || !importText.trim()) return null
+        const parsed = parseMenuJson(importText)
+        if (!parsed.ok) return { ok: false as const, error: parsed.error }
+        const { menu, warnings } = normalizeMenuJson(parsed.data)
+        const result = menuJsonSchema.safeParse(menu)
+        if (!result.success) {
+            const issue = result.error.issues[0]
+            return { ok: false as const, error: `${issue.path.join(".")}: ${issue.message}` }
+        }
+        if (menu.items.length === 0 && menu.bundles.length === 0) {
+            return { ok: false as const, error: "No dishes found. The JSON needs an \"items\" list." }
+        }
+        return { ok: true as const, menu, items: menu.items.length, categories: menu.categories.length, bundles: menu.bundles.length, warnings, repaired: parsed.repaired }
+    }, [bulkMode, importText])
+
+    const textCount = useMemo(
+        () => (bulkMode === "text" && importText.trim() ? menuTextToJson(importText).items.length : 0),
+        [bulkMode, importText]
+    )
+
+    // Opening the JSON tab with menu text in hand turns the text into JSON to edit
+    const switchImportTab = (tab: "ai" | "json") => {
+        setImportTab(tab)
+        if (tab === "json" && bulkMode === "text") {
+            if (importText.trim()) {
+                const menu = menuTextToJson(importText)
+                if (menu.items.length > 0) setImportText(JSON.stringify(menu, null, 2))
+            }
+            setBulkMode("json")
+        }
+    }
+
+    // After the AI (or a JSON file) fills in the menu, the AI tab shows the dishes instead of raw JSON
+    const showPreview = importTab === "ai" && bulkMode === "json" && importText.trim() !== ""
+
+    const copyPrompt = async () => {
+        try {
+            await navigator.clipboard.writeText(AI_MENU_PROMPT)
+            toast.success("Prompt copied. Paste it into your AI assistant with the menu PDF.")
+        } catch {
+            toast.error("Couldn’t copy the prompt")
+        }
+    }
+
+    const findCat = (name: string) => allCategories.find(c => c.name === name && !c.parentId) ?? allCategories.find(c => c.name === name)
+    const findSub = (name: string) => allCategories.find(c => c.name.toLowerCase() === name.toLowerCase() && c.parentId)
+
+    const toggleCategory = async (cat: any, label: string, kind: "Category" | "Subcategory") => {
+        if (!cat) return
+        await updateCategory(cat.id, { isHidden: !cat.isHidden })
+        fetchCats()
+        toast.success(`${kind} “${label}” ${!cat.isHidden ? "hidden from guests" : "visible to guests"}`)
+    }
+
+    const toggleItem = async (item: any) => {
+        await updateMenuItem(item.id, { isHidden: !item.isHidden })
+        router.refresh()
+        toast.success(`“${item.name}” ${!item.isHidden ? "hidden from guests" : "visible to guests"}`)
+    }
+
+    const openNewItem = () => {
+        setEditingItem(null)
+        setFormData({
+            code: "", name: "", category: "General", categoryId: "", subCategory: "", price: "", description: "",
+            isVeg: false, isVegan: false, isDrink: false
+        })
+        setIsAddOpen(true)
+    }
+
+    // Counts for the categories column use every item, not just search matches
+    const categoryCounts = items.reduce((acc: Record<string, number>, item: any) => {
+        const cat = item.category || "All"
+        acc[cat] = (acc[cat] || 0) + 1
+        return acc
+    }, {})
+    const columnCategories = Object.keys(categoryCounts).sort((a, b) => {
+        if (a === "All") return 1
+        if (b === "All") return -1
+        return a.localeCompare(b)
+    })
+    const visibleCategories = activeCat ? categories.filter(c => c === activeCat) : categories
+
+    const rowGrid = "grid grid-cols-[64px_minmax(0,1fr)_132px_84px_64px_84px] items-center gap-4 px-2"
+    const iconBtn = "size-9 rounded-[10px] text-quiet hover:bg-secondary hover:text-ink"
+
     return (
-        <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500 font-sans">
-            <div className="flex flex-col md:flex-row justify-between gap-4 items-center bg-white p-6 rounded-3xl shadow-sm ring-1 ring-slate-200">
-                <div className="relative flex-1 w-full">
-                    <Search className="absolute left-4 top-3.5 h-5 w-5 text-slate-400" />
-                    <Input
-                        placeholder="Search by name, code or category..."
-                        className="pl-12 h-12 bg-slate-50 border-none rounded-2xl focus:bg-white transition-all shadow-inner font-bold"
+        <div>
+            {/* Toolbar */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="flex h-11 w-full max-w-[360px] items-center gap-2 rounded-xl bg-panel px-3.5">
+                    <Search className="size-4 text-label" strokeWidth={1.8} aria-hidden="true" />
+                    <input
                         value={searchTerm}
                         onChange={(e) => setSearchTerm(e.target.value)}
+                        placeholder="Search dishes, codes or categories"
+                        aria-label="Search menu"
+                        className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-label"
                     />
+                </label>
+                <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" onClick={() => setIsBulkImportOpen(true)}>
+                        <FileUp strokeWidth={1.6} />
+                        Import menu
+                    </Button>
+                    <Button onClick={openNewItem}>
+                        <Plus strokeWidth={1.8} />
+                        Add item
+                    </Button>
                 </div>
-                <div className="flex flex-wrap items-center gap-3">
-                    <Dialog>
-                        <DialogTrigger asChild>
-                            <Button variant="ghost" className="text-red-500 hover:text-red-600 hover:bg-red-50 font-bold gap-2 h-12 px-6 rounded-2xl active:scale-95 transition-all">
-                                <Trash2 className="h-4 w-4" />
-                                Wipe Data
-                            </Button>
-                        </DialogTrigger>
-                        <DialogContent className="max-w-md bg-white border-none shadow-2xl rounded-[2.5rem]">
-                            <DialogHeader className="p-10 pb-4">
-                                <DialogTitle className="text-2xl font-black flex items-center gap-2 text-red-600">
-                                    <ShieldAlert className="h-6 w-6" />
-                                    Danger Zone
-                                </DialogTitle>
-                                <DialogDescription className="font-bold text-slate-500 pt-2">
-                                    This will permanently remove ALL categories, items, options, and bundles for this event.
-                                </DialogDescription>
-                            </DialogHeader>
-                            <div className="px-10 py-6 space-y-4">
-                                <div className="space-y-2">
-                                    <Label className="font-black text-[10px] uppercase tracking-[0.1em] text-slate-400 px-1">
-                                        Type <span className="text-red-600">DELETE</span> to confirm
-                                    </Label>
-                                    <Input
-                                        value={deletePass}
-                                        onChange={(e) => setDeletePass(e.target.value)}
-                                        placeholder="DELETE"
-                                        className="h-14 bg-slate-100 border-none rounded-2xl font-black text-red-600 focus:bg-white transition-all shadow-inner px-5"
-                                    />
-                                </div>
-                            </div>
-                            <DialogFooter className="bg-slate-50 p-10 flex flex-col sm:flex-row gap-4 border-t rounded-b-[2.5rem]">
-                                <Button variant="ghost" className="font-bold text-slate-400 h-14" onClick={() => setDeletePass("")}>Cancel</Button>
-                                <Button
-                                    onClick={handleDeleteAll}
-                                    disabled={isDeletingAll || deletePass !== "DELETE"}
-                                    className="bg-red-600 hover:bg-red-700 text-white font-black flex-1 rounded-2xl h-14 shadow-lg shadow-red-100"
-                                >
-                                    {isDeletingAll ? "Wiping..." : "Confirm Wipe Strategy"}
-                                </Button>
-                            </DialogFooter>
-                        </DialogContent>
-                    </Dialog>
+            </div>
 
-                    <div className="flex items-center gap-3">
-                        <Button
-                            variant="ghost"
-                            onClick={() => {
-                                setSelectedCategoryId(undefined)
-                                setIsManageCatsOpen(true)
-                            }}
-                            className="h-11 px-6 rounded-2xl bg-slate-100 text-slate-600 font-bold hover:bg-slate-200 gap-2 transition-all active:scale-95"
+            <div className="mt-7 flex flex-col gap-8 lg:flex-row lg:items-start">
+                {/* Categories column */}
+                <aside className="w-full shrink-0 lg:sticky lg:top-6 lg:w-[200px]">
+                    <div className="flex items-center justify-between px-2">
+                        <span className="text-xs font-medium text-label">Categories</span>
+                        <button
+                            type="button"
+                            onClick={() => { setSelectedCategoryId(undefined); setIsManageCatsOpen(true) }}
+                            className="text-xs font-medium text-muted-foreground hover:text-ink"
                         >
-                            <Utensils className="h-4 w-4" />
-                            Manage Categories
-                        </Button>
-                        <div className="h-8 w-[1px] bg-slate-200 mx-1" />
+                            Manage
+                        </button>
+                    </div>
+                    <nav className="mt-2 flex gap-1 overflow-x-auto lg:flex-col lg:overflow-visible" aria-label="Filter by category">
+                        <CategoryLink label="All items" count={items.length} active={activeCat === null} onClick={() => setActiveCat(null)} />
+                        {columnCategories.map((cat) => (
+                            <CategoryLink
+                                key={cat}
+                                label={cat}
+                                count={categoryCounts[cat]}
+                                hidden={!!findCat(cat)?.isHidden}
+                                active={activeCat === cat}
+                                onClick={() => setActiveCat(activeCat === cat ? null : cat)}
+                            />
+                        ))}
+                    </nav>
 
-                        <Dialog open={isBulkImportOpen} onOpenChange={setIsBulkImportOpen}>
+                    {items.length > 0 && (
+                        <Dialog onOpenChange={(open) => { if (!open) setDeletePass("") }}>
                             <DialogTrigger asChild>
-                                <Button variant="outline" className="h-12 border-slate-200 font-bold gap-2 rounded-2xl px-6 hover:bg-slate-50 active:scale-95 transition-all shadow-sm">
-                                    <FileUp className="h-4 w-4" />
-                                    Bulk Import
-                                </Button>
+                                <button type="button" className="mt-6 hidden px-2 text-xs font-medium text-muted-foreground hover:text-danger lg:block">
+                                    Delete whole menu…
+                                </button>
                             </DialogTrigger>
-                            <DialogContent className="sm:max-w-4xl bg-white border-none shadow-2xl overflow-hidden flex flex-col h-[90vh] rounded-[2.5rem] p-0">
-                                <DialogHeader className="p-10 pb-4">
-                                    <div className="flex justify-between items-start">
-                                        <div>
-                                            <DialogTitle className="text-3xl font-black text-slate-900 leading-tight">Advanced Menu Editor</DialogTitle>
-                                            <DialogDescription className="font-bold text-slate-400 text-lg pt-2">
-                                                Import normalized menu structure.
-                                            </DialogDescription>
-                                        </div>
-                                        <div className="flex flex-col gap-2">
-                                            <div className="bg-slate-50 p-1 rounded-2xl flex gap-1 shadow-inner">
-                                                <Button
-                                                    variant={bulkMode === "text" ? "default" : "ghost"}
-                                                    size="sm"
-                                                    onClick={() => setBulkMode("text")}
-                                                    className={cn("rounded-xl font-black text-[10px] h-9 px-4", bulkMode === "text" ? "bg-white text-indigo-600 shadow-sm" : "text-slate-400")}
-                                                >
-                                                    TEXT MODE
-                                                </Button>
-                                                <Button
-                                                    variant={bulkMode === "json" ? "default" : "ghost"}
-                                                    size="sm"
-                                                    onClick={() => setBulkMode("json")}
-                                                    className={cn("rounded-xl font-black text-[10px] h-9 px-4", bulkMode === "json" ? "bg-white text-indigo-600 shadow-sm" : "text-slate-400")}
-                                                >
-                                                    JSON MODE
-                                                </Button>
-                                            </div>
-                                            {importText && (
-                                                <div className="flex gap-2 justify-end">
-                                                    <Button onClick={handleCopyJson} variant="outline" size="sm" className="rounded-xl font-black text-[10px] h-9 gap-2">
-                                                        <Save className="h-3 w-3" /> COPY
-                                                    </Button>
-                                                    <Button onClick={() => setImportText("")} variant="outline" size="sm" className="rounded-xl font-black text-[10px] h-9 gap-2 border-red-100 text-red-500 hover:bg-red-50">
-                                                        <Trash2 className="h-3 w-3" /> CLEAR
-                                                    </Button>
-                                                </div>
-                                            )}
-                                        </div>
-                                    </div>
+                            <DialogContent className="sm:max-w-md">
+                                <DialogHeader>
+                                    <DialogTitle>Delete the whole menu?</DialogTitle>
+                                    <DialogDescription>
+                                        This removes every category, dish, option and bundle for this event. Orders already placed stay. This can’t be undone.
+                                    </DialogDescription>
                                 </DialogHeader>
-
-                                <div className="px-10 flex-1 overflow-y-auto space-y-8 py-6 no-scrollbar">
-                                    {bulkMode === "text" && (
-                                        <div className="flex flex-col sm:flex-row justify-between items-center bg-indigo-50/50 p-8 rounded-3xl border-2 border-dashed border-indigo-100 gap-6">
-                                            <div className="flex items-center gap-6">
-                                                <div className="bg-white p-4 rounded-2xl shadow-sm ring-1 ring-indigo-50">
-                                                    <FileUp className="h-8 w-8 text-indigo-600" />
-                                                </div>
-                                                <div>
-                                                    <p className="font-black text-slate-900 text-xl">Upload PDF Menu</p>
-                                                    <p className="text-[10px] text-indigo-500 uppercase font-black tracking-widest">Auto-extract items from PDF</p>
-                                                </div>
-                                            </div>
-                                            <Button
-                                                className="bg-white hover:bg-white/80 text-indigo-600 font-black h-14 border-indigo-100 rounded-2xl px-8 ring-1 ring-indigo-100 shadow-sm"
-                                                onClick={() => fileInputRef.current?.click()}
-                                                disabled={isImporting}
-                                            >
-                                                {isImporting ? "Processing..." : "Select PDF File"}
-                                            </Button>
-                                            <input
-                                                type="file" ref={fileInputRef} className="hidden" accept=".pdf"
-                                                onChange={handleFileUpload}
-                                            />
-                                        </div>
-                                    )}
-
-                                    <div className="space-y-4 flex-1 flex flex-col min-h-0">
-                                        <Label className="text-[10px] font-black uppercase tracking-widest text-slate-400 px-1">
-                                            {bulkMode === "text" ? "Paste Menu Text" : "Paste Menu JSON Source"}
-                                        </Label>
-                                        <Textarea
-                                            placeholder={bulkMode === "text" ? "Example:&#10;101. Butter Chicken 14.50&#10;102. Naan 2,50" : "Paste full menu JSON here..."}
-                                            className="flex-1 min-h-[400px] font-mono text-[11px] border-none bg-slate-100 rounded-[2rem] p-8 focus:bg-white transition-all shadow-inner outline-none resize-none no-scrollbar"
-                                            value={importText}
-                                            onChange={(e) => setImportText(e.target.value)}
-                                        />
-                                    </div>
-
-                                    {validationErrors.length > 0 && (
-                                        <div className="bg-red-50 border border-red-100 rounded-2xl p-6 space-y-3">
-                                            <h4 className="flex items-center gap-2 text-red-600 font-black text-xs uppercase tracking-widest">
-                                                <AlertCircle className="h-4 w-4" />
-                                                Validation Errors
-                                            </h4>
-                                            <div className="max-h-40 overflow-y-auto space-y-2 no-scrollbar">
-                                                {validationErrors.map((err, idx) => (
-                                                    <div key={idx} className="text-[10px] font-bold text-red-500 flex gap-2">
-                                                        <span className="bg-red-100 px-1.5 py-0.5 rounded text-red-700 font-mono">
-                                                            {err.path.join(".")}
-                                                        </span>
-                                                        {err.message}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        </div>
-                                    )}
+                                <div className="flex flex-col gap-2">
+                                    <Label htmlFor="delete-pass">Type DELETE to confirm</Label>
+                                    <Input id="delete-pass" value={deletePass} onChange={(e) => setDeletePass(e.target.value)} placeholder="DELETE" autoComplete="off" />
                                 </div>
-
-                                <DialogFooter className="bg-slate-50 p-10 flex flex-col sm:flex-row gap-4 border-t rounded-b-[2.5rem]">
-                                    <Button
-                                        variant="ghost"
-                                        className="font-black text-slate-400 h-14 px-8 hover:text-slate-600"
-                                        onClick={() => setIsBulkImportOpen(false)}
-                                    >
-                                        Cancel
-                                    </Button>
-                                    <Button
-                                        onClick={handleImport}
-                                        disabled={isImporting || !importText}
-                                        className="bg-indigo-600 hover:bg-indigo-700 font-black px-12 rounded-2xl h-14 shadow-2xl shadow-indigo-100 transition-all active:scale-95 flex-1"
-                                    >
-                                        {isImporting ? "Importing..." : bulkMode === "json" ? "Validate & Import (Wipe Strategy)" : "Import Text"}
+                                <DialogFooter>
+                                    <DialogClose asChild>
+                                        <Button variant="ghost">Cancel</Button>
+                                    </DialogClose>
+                                    <Button variant="destructive" onClick={handleDeleteAll} disabled={isDeletingAll || deletePass !== "DELETE"}>
+                                        {isDeletingAll ? "Deleting…" : "Delete menu"}
                                     </Button>
                                 </DialogFooter>
                             </DialogContent>
                         </Dialog>
+                    )}
+                </aside>
 
-                        <Button
-                            onClick={() => {
-                                setEditingItem(null)
-                                setFormData({
-                                    code: "", name: "", category: "General", categoryId: "", subCategory: "", price: "", description: "",
-                                    isVeg: false, isVegan: false, isDrink: false
-                                })
-                                setIsAddOpen(true)
-                            }}
-                            className="h-12 bg-indigo-600 hover:bg-indigo-700 font-black gap-2 px-6 shadow-xl shadow-indigo-100 rounded-2xl transition-all active:scale-95"
-                        >
-                            <Plus className="h-5 w-5" />
-                            Add Item
-                        </Button>
+                {/* Items */}
+                <div className="min-w-0 flex-1 overflow-x-auto">
+                    <div className="min-w-[700px]">
+                        <div className={cn(rowGrid, "border-b border-[#eaeae8] py-2.5 text-xs font-medium text-label")}>
+                            <span>Code</span><span>Dish</span><span>Diet</span><span className="text-right">Price</span><span className="text-center">Visible</span><span />
+                        </div>
+
+                        {items.length === 0 ? (
+                            <div className="px-2 py-16 text-center">
+                                <p className="text-[15px] font-medium">No dishes yet</p>
+                                <p className="mt-1 text-muted-foreground">Import a menu with an AI assistant, from a PDF or photos, or add dishes one by one.</p>
+                                <div className="mt-5 flex justify-center gap-2">
+                                    <Button variant="outline" onClick={() => setIsBulkImportOpen(true)}>Import menu</Button>
+                                    <Button onClick={openNewItem}>Add item</Button>
+                                </div>
+                            </div>
+                        ) : visibleCategories.length === 0 ? (
+                            <p className="px-2 py-10 text-muted-foreground">Nothing matches “{searchTerm}”.</p>
+                        ) : (
+                            visibleCategories.map((category) => {
+                                const cat = findCat(category)
+                                return (
+                                    <section key={category} aria-label={category}>
+                                        <div className="flex items-center justify-between gap-3 px-2 pt-7 pb-2">
+                                            <div className="flex items-center gap-2.5">
+                                                <h3 className={cn("text-[15px] font-medium", cat?.isHidden && "text-quiet")}>{category}</h3>
+                                                <span className="text-sm text-label">{Object.values(groupedItems[category]).flat().length}</span>
+                                                {cat?.isHidden && <HiddenTag />}
+                                            </div>
+                                            <GroupActions
+                                                hidden={!!cat?.isHidden}
+                                                onToggle={() => toggleCategory(cat, category, "Category")}
+                                                onEdit={() => { setSelectedCategoryId(cat?.id); setIsManageCatsOpen(true) }}
+                                                onDelete={() => handleDeleteCategory(category)}
+                                                label={category}
+                                            />
+                                        </div>
+
+                                        {Object.keys(groupedItems[category]).sort((a, b) => {
+                                            if (a === "None") return 1
+                                            if (b === "None") return -1
+                                            return a.localeCompare(b)
+                                        }).map((subCategory) => {
+                                            const sub = subCategory !== "None" ? findSub(subCategory) : null
+                                            return (
+                                                <Fragment key={subCategory}>
+                                                    {subCategory !== "None" && (
+                                                        <div className="flex items-center justify-between gap-3 border-t border-hair px-2 pt-4 pb-1.5">
+                                                            <div className="flex items-center gap-2 text-sm">
+                                                                <span className={cn("text-muted-foreground", sub?.isHidden && "text-quiet")}>{subCategory}</span>
+                                                                <span className="text-label">{groupedItems[category][subCategory].length}</span>
+                                                                {sub?.isHidden && <HiddenTag />}
+                                                            </div>
+                                                            <GroupActions
+                                                                hidden={!!sub?.isHidden}
+                                                                onToggle={() => toggleCategory(sub, subCategory, "Subcategory")}
+                                                                onEdit={() => { setSelectedCategoryId(sub?.id); setIsManageCatsOpen(true) }}
+                                                                onDelete={() => handleDeleteCategory(subCategory)}
+                                                                label={subCategory}
+                                                            />
+                                                        </div>
+                                                    )}
+                                                    {groupedItems[category][subCategory].map((item: any) => (
+                                                        <div key={item.id} className={cn(rowGrid, "group border-t border-hair py-3.5 text-sm")}>
+                                                            <span className="text-label">{item.code}</span>
+                                                            <div className="min-w-0">
+                                                                <div className={cn("font-medium", item.isHidden && "text-quiet")}>{item.name}</div>
+                                                                {item.description && (
+                                                                    <p className="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground">{item.description}</p>
+                                                                )}
+                                                            </div>
+                                                            <div className="flex flex-wrap gap-1">
+                                                                {item.isVegan ? <DietTag tone="ok">Vegan</DietTag> : item.isVeg ? <DietTag tone="ok">Veg</DietTag> : null}
+                                                                {item.isDrink && <DietTag>Drink</DietTag>}
+                                                            </div>
+                                                            <span className="text-right font-medium">{item.price ? `${item.price.toFixed(2)} €` : "—"}</span>
+                                                            <div className="flex justify-center">
+                                                                <Switch
+                                                                    checked={!item.isHidden}
+                                                                    onCheckedChange={() => toggleItem(item)}
+                                                                    aria-label={`Show ${item.name} to guests`}
+                                                                />
+                                                            </div>
+                                                            <div className="flex justify-end gap-0.5">
+                                                                <Button variant="ghost" size="icon" className={iconBtn} onClick={() => startEdit(item)} aria-label={`Edit ${item.name}`}>
+                                                                    <Pencil className="size-4" strokeWidth={1.6} />
+                                                                </Button>
+                                                                <Button variant="ghost" size="icon" className={cn(iconBtn, "hover:bg-[#fbf1ef] hover:text-danger")} onClick={() => handleDelete(item.id)} aria-label={`Delete ${item.name}`}>
+                                                                    <Trash2 className="size-4" strokeWidth={1.6} />
+                                                                </Button>
+                                                            </div>
+                                                        </div>
+                                                    ))}
+                                                </Fragment>
+                                            )
+                                        })}
+                                    </section>
+                                )
+                            })
+                        )}
                     </div>
                 </div>
             </div>
 
-            <div className="bg-white rounded-[2.5rem] shadow-sm ring-1 ring-slate-200 overflow-hidden">
-                <Table>
-                    <TableHeader className="bg-slate-50/50">
-                        <TableRow className="border-slate-100 hover:bg-transparent">
-                            <TableHead className="w-[80px] font-black text-slate-400 uppercase tracking-widest text-[10px] h-16 pl-8">Code</TableHead>
-                            <TableHead className="w-[200px] font-black text-slate-400 uppercase tracking-widest text-[10px] h-16">Name</TableHead>
-                            <TableHead className="font-black text-slate-400 uppercase tracking-widest text-[10px] h-16">Item Details</TableHead>
-                            <TableHead className="font-black text-slate-400 uppercase tracking-widest text-[10px] h-16">Category</TableHead>
-                            <TableHead className="font-black text-slate-400 uppercase tracking-widest text-[10px] h-16 text-right">Price</TableHead>
-                            <TableHead className="w-[100px] font-black text-slate-400 uppercase tracking-widest text-[10px] h-16 text-center pr-8">Actions</TableHead>
-                        </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                        {categories.length === 0 ? (
-                            <TableRow>
-                                <TableCell colSpan={6} className="h-80 text-center">
-                                    <div className="flex flex-col items-center justify-center space-y-4 opacity-40">
-                                        <div className="bg-slate-100 p-8 rounded-full">
-                                            <Utensils className="h-12 w-12 text-slate-300" />
-                                        </div>
-                                        <div>
-                                            <p className="font-black text-slate-900 text-xl">No menu items yet</p>
-                                            <p className="text-[10px] font-black uppercase text-indigo-500 tracking-widest mt-1">Import a menu or add items manually</p>
-                                        </div>
-                                    </div>
-                                </TableCell>
-                            </TableRow>
-                        ) : (
-                            categories.map((category) => (
-                                <Fragment key={category}>
-                                    <TableRow className="bg-slate-50/30 hover:bg-slate-50/50 border-y border-slate-100/80">
-                                        <TableCell colSpan={6} className="py-2.5 px-8">
-                                            <div className="flex items-center justify-between">
-                                                <div className="flex items-center gap-3">
-                                                    <div className="h-2 w-2 rounded-full bg-indigo-500 shadow-[0_0_8px_rgba(99,102,241,0.5)]" />
-                                                    <span className="font-black text-slate-800 text-xs uppercase tracking-widest">
-                                                        {category}
-                                                    </span>
-                                                    <Badge variant="outline" className="text-[9px] font-black text-slate-400 border-slate-200 bg-white">
-                                                        {Object.values(groupedItems[category]).flat().length} ITEMS
-                                                    </Badge>
-                                                </div>
-                                                <div className="flex items-center gap-2">
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        onClick={async () => {
-                                                            const cat = allCategories.find(c => c.name === category)
-                                                            if (cat) {
-                                                                await updateCategory(cat.id, { isHidden: !cat.isHidden })
-                                                                fetchCats()
-                                                                toast.success(`Category "${category}" ${!cat.isHidden ? "hidden" : "visible"}`)
-                                                            }
-                                                        }}
-                                                        className={cn("h-8 w-8 p-0 rounded-xl transition-all active:scale-95",
-                                                            allCategories.find(c => c.name === category)?.isHidden ? "text-amber-500 hover:bg-amber-50" : "text-slate-400 hover:text-indigo-600 hover:bg-indigo-50"
-                                                        )}
-                                                    >
-                                                        {allCategories.find(c => c.name === category)?.isHidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                                                    </Button>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        onClick={() => {
-                                                            const cat = allCategories.find(c => c.name === category)
-                                                            setSelectedCategoryId(cat?.id)
-                                                            setIsManageCatsOpen(true)
-                                                        }}
-                                                        className="h-8 pr-2 pl-3 text-[10px] font-black text-indigo-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl gap-2 transition-all active:scale-95"
-                                                    >
-                                                        <Edit2 className="h-3 w-3" />
-                                                        EDIT
-                                                    </Button>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        onClick={() => handleDeleteCategory(category)}
-                                                        className="h-8 pr-2 pl-3 text-[10px] font-black text-red-400 hover:text-red-500 hover:bg-red-50 rounded-xl gap-2 transition-all active:scale-95"
-                                                    >
-                                                        <Trash2 className="h-3 w-3" />
-                                                        DELETE
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                        </TableCell>
-                                    </TableRow>
-                                    {Object.keys(groupedItems[category]).sort((a, b) => {
-                                        if (a === "None") return 1
-                                        if (b === "None") return -1
-                                        return a.localeCompare(b)
-                                    }).map((subCategory) => (
-                                        <Fragment key={subCategory}>
-                                            {subCategory !== "None" && (
-                                                <TableRow className="bg-slate-50/50 border-slate-100/50">
-                                                    <TableCell colSpan={6} className="py-3 px-12 group/sub">
-                                                        <div className="flex items-center justify-between">
-                                                            <div className="flex items-center gap-3">
-                                                                <div className="h-1.5 w-1.5 rounded-full bg-slate-300" />
-                                                                <span className="text-[11px] font-black text-slate-500 uppercase tracking-[0.2em]">
-                                                                    {subCategory}
-                                                                </span>
-                                                                <Badge variant="outline" className="text-[9px] font-black text-slate-300 border-slate-100 bg-white/50 py-0 h-4.5 px-2 rounded-lg">
-                                                                    {groupedItems[category][subCategory].length} ITEMS
-                                                                </Badge>
-                                                            </div>
-                                                            <div className="flex items-center gap-2 opacity-30 group-hover/sub:opacity-100 transition-opacity pr-4">
-                                                                <Button
-                                                                    variant="ghost"
-                                                                    size="sm"
-                                                                    onClick={async () => {
-                                                                        const cat = allCategories.find(c =>
-                                                                            c.name.toLowerCase() === subCategory.toLowerCase() && c.parentId
-                                                                        )
-                                                                        if (cat) {
-                                                                            await updateCategory(cat.id, { isHidden: !cat.isHidden })
-                                                                            fetchCats()
-                                                                            toast.success(`Subcategory "${subCategory}" ${!cat.isHidden ? "hidden" : "visible"}`)
-                                                                        }
-                                                                    }}
-                                                                    className={cn("h-8 w-8 p-0 rounded-xl transition-all active:scale-95",
-                                                                        allCategories.find(c => c.name.toLowerCase() === subCategory.toLowerCase() && c.parentId)?.isHidden ? "text-amber-500 hover:bg-amber-50" : "text-slate-400 hover:text-indigo-600 hover:bg-indigo-50"
-                                                                    )}
-                                                                >
-                                                                    {allCategories.find(c => c.name.toLowerCase() === subCategory.toLowerCase() && c.parentId)?.isHidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                                                                </Button>
-                                                                <Button
-                                                                    variant="ghost"
-                                                                    size="sm"
-                                                                    onClick={() => {
-                                                                        const cat = allCategories.find(c =>
-                                                                            c.name.toLowerCase() === subCategory.toLowerCase() && c.parentId
-                                                                        )
-                                                                        setSelectedCategoryId(cat?.id)
-                                                                        setIsManageCatsOpen(true)
-                                                                    }}
-                                                                    className="h-8 pr-2 pl-3 text-[10px] font-black text-indigo-400 hover:text-indigo-600 hover:bg-indigo-50 rounded-xl gap-2 transition-all active:scale-95"
-                                                                >
-                                                                    <Edit2 className="h-3 w-3" />
-                                                                    EDIT
-                                                                </Button>
-                                                                <Button
-                                                                    variant="ghost"
-                                                                    size="sm"
-                                                                    onClick={() => handleDeleteCategory(subCategory)}
-                                                                    className="h-8 pr-2 pl-3 text-[10px] font-black text-red-400 hover:text-red-500 hover:bg-red-50 rounded-xl gap-2 transition-all active:scale-95"
-                                                                >
-                                                                    <Trash2 className="h-3 w-3" />
-                                                                    DELETE
-                                                                </Button>
-                                                            </div>
-                                                        </div>
-                                                    </TableCell>
-                                                </TableRow>
-                                            )}
-                                            {groupedItems[category][subCategory].map((item) => (
-                                                <TableRow key={item.id} className="group border-slate-50 hover:bg-slate-50/80 transition-all duration-200">
-                                                    <TableCell className="font-black text-slate-900 pl-8 align-top py-4">
-                                                        <span className="bg-slate-50 px-2 py-1 rounded-lg text-[11px] ring-1 ring-slate-200 shadow-sm whitespace-nowrap">{item.code}</span>
-                                                    </TableCell>
-                                                    <TableCell className="align-top py-4">
-                                                        <div className="flex flex-col gap-1">
-                                                            <span className="font-black text-slate-800 text-sm leading-snug whitespace-normal">{item.name}</span>
-                                                            <div className="flex gap-1 shrink-0 mt-1">
-                                                                {item.isDrink && <Coffee className="h-3 w-3 text-amber-500" strokeWidth={3} />}
-                                                                {item.isVeg && !item.isVegan && <Leaf className="h-3 w-3 text-emerald-500" strokeWidth={3} />}
-                                                                {item.isVegan && (
-                                                                    <div className="flex items-center bg-emerald-50 px-1.5 py-0.5 rounded-md ring-1 ring-emerald-100">
-                                                                        <Leaf className="h-2.5 w-2.5 text-emerald-600 mr-1" strokeWidth={3} />
-                                                                        <span className="text-[7px] font-black text-emerald-600">VEGAN</span>
-                                                                    </div>
-                                                                )}
-                                                            </div>
-                                                        </div>
-                                                    </TableCell>
-                                                    <TableCell className="align-top py-4 max-w-xs">
-                                                        {item.description ? (
-                                                            <span className="text-[11px] text-slate-500 font-medium whitespace-normal leading-relaxed block">{item.description}</span>
-                                                        ) : (
-                                                            <span className="text-[10px] text-slate-300 italic">No details</span>
-                                                        )}
-                                                    </TableCell>
-                                                    <TableCell className="align-top py-4">
-                                                        <Badge className="bg-slate-50 text-slate-400 font-bold text-[9px] uppercase tracking-widest px-2 h-6 rounded-lg border-none whitespace-nowrap">
-                                                            {(item as any).category}{(item as any).subCategory ? ` / ${(item as any).subCategory}` : ""}
-                                                        </Badge>
-                                                    </TableCell>
-                                                    <TableCell className="text-right font-black text-slate-900 text-sm align-top py-4">
-                                                        {item.price ? `${item.price.toFixed(2)}€` : "—"}
-                                                    </TableCell>
-                                                    <TableCell className="align-top py-4 text-center">
-                                                        <div className="flex items-center justify-center gap-1.5 opacity-0 group-hover:opacity-100 transition-all duration-200">
-                                                            <Button
-                                                                variant="outline" size="icon"
-                                                                className={cn("h-8 w-8 border-slate-200 bg-white rounded-lg transition-all shadow-sm active:scale-95",
-                                                                    item.isHidden ? "text-amber-500 hover:bg-amber-50 ring-2 ring-amber-100 border-amber-200" : "text-slate-400 hover:text-indigo-600 hover:ring-2 hover:ring-indigo-100"
-                                                                )}
-                                                                onClick={async () => {
-                                                                    await updateMenuItem(item.id, { isHidden: !item.isHidden })
-                                                                    router.refresh()
-                                                                    toast.success(`Dish "${item.name}" ${!item.isHidden ? "hidden" : "visible"}`)
-                                                                }}
-                                                            >
-                                                                {item.isHidden ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                                                            </Button>
-                                                            <Button
-                                                                variant="outline" size="icon" className="h-8 w-8 border-slate-200 bg-white rounded-lg hover:text-indigo-600 hover:ring-2 hover:ring-indigo-100 active:scale-95 transition-all shadow-sm"
-                                                                onClick={() => startEdit(item)}
-                                                            >
-                                                                <Edit2 className="h-3.5 w-3.5 text-slate-400 hover:text-indigo-600" />
-                                                            </Button>
-                                                            <Button
-                                                                variant="outline"
-                                                                size="icon"
-                                                                className="h-8 w-8 border-slate-200 bg-white rounded-lg hover:text-red-500 hover:ring-2 hover:ring-red-100 active:scale-95 transition-all shadow-sm"
-                                                                onClick={() => handleDelete(item.id)}
-                                                            >
-                                                                <Trash2 className="h-3.5 w-3.5 text-slate-400 hover:text-red-500" />
-                                                            </Button>
-                                                        </div>
-                                                    </TableCell>
-                                                </TableRow>
-                                            ))}
-                                        </Fragment>
-                                    ))}
-                                </Fragment>
-                            ))
-                        )}
-                    </TableBody>
-                </Table>
-            </div>
-
-            <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
-                <DialogContent className="max-w-2xl bg-white border-none shadow-3xl rounded-[2.5rem] p-0 overflow-hidden">
-                    <DialogHeader className="p-10 pb-4">
-                        <DialogTitle className="text-3xl font-black text-slate-900">
-                            {editingItem ? "Edit Menu Item" : "Add Menu Item"}
-                        </DialogTitle>
+            {/* Import */}
+            <Dialog open={isBulkImportOpen} onOpenChange={setIsBulkImportOpen}>
+                <DialogContent className="flex max-h-[90vh] w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-[760px]">
+                    <DialogHeader className="border-b border-[#eeeeec] px-8 pt-7 pb-5 text-left">
+                        <DialogTitle className="text-2xl">Import menu</DialogTitle>
+                        <DialogDescription className="mt-1.5">
+                            Bring in the whole menu at once. Importing replaces the current menu.
+                        </DialogDescription>
+                        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                            <div role="radiogroup" aria-label="How to import" className="inline-flex gap-1 rounded-full bg-secondary p-1">
+                                {([["ai", "Read with AI"], ["json", "JSON"]] as const).map(([value, label]) => (
+                                    <button
+                                        key={value}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={importTab === value}
+                                        onClick={() => switchImportTab(value)}
+                                        className={cn(
+                                            "inline-flex h-9 items-center gap-1.5 rounded-full px-4 text-sm font-medium transition-colors",
+                                            importTab === value ? "bg-white text-ink shadow-[0_1px_3px_rgba(0,0,0,0.12)]" : "text-[#555] hover:text-ink"
+                                        )}
+                                    >
+                                        {value === "ai" && <Sparkles className="size-3.5 text-zest" strokeWidth={1.8} />}
+                                        {label}
+                                    </button>
+                                ))}
+                            </div>
+                            {importText && (
+                                <div className="flex gap-1">
+                                    <Button variant="ghost" size="sm" onClick={handleCopyJson}>
+                                        <Copy strokeWidth={1.6} /> Copy
+                                    </Button>
+                                    <Button variant="ghost" size="sm" onClick={() => setImportText("")}>
+                                        <X strokeWidth={1.6} /> Clear
+                                    </Button>
+                                </div>
+                            )}
+                        </div>
                     </DialogHeader>
-                    <div className="px-10 py-6 space-y-6 overflow-y-auto max-h-[65vh] no-scrollbar">
-                        <div className="grid grid-cols-2 gap-6">
-                            <div className="space-y-3">
-                                <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">Item Code</Label>
-                                <Input
-                                    value={formData.code}
-                                    onChange={(e) => setFormData({ ...formData, code: e.target.value })}
-                                    placeholder="Ex: 101" className="h-14 bg-slate-100 border-none rounded-2xl font-black text-slate-800 focus:bg-white transition-all shadow-inner px-5"
+
+                    <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-8 py-6">
+                        {importTab === "ai" && (
+                            <div className="rounded-2xl border border-zest/40 bg-white px-5 py-4">
+                                <div className="flex flex-wrap items-center justify-between gap-4">
+                                    <div className="min-w-0 flex-1">
+                                        <p className="flex items-center gap-1.5 font-medium">
+                                            <Sparkles className="size-4 text-zest" strokeWidth={1.8} /> Upload the menu
+                                        </p>
+                                        <p className="mt-0.5 text-sm text-muted-foreground" aria-live="polite">
+                                            {readingStatus ?? "A PDF or photos of the menu. The AI finds every dish, price and set menu for you to check. Free."}
+                                        </p>
+                                    </div>
+                                    <Button onClick={() => aiInputRef.current?.click()} disabled={isImporting}>
+                                        <Sparkles strokeWidth={1.6} />
+                                        {readingStatus ? "Reading…" : "Choose PDF or photos"}
+                                    </Button>
+                                </div>
+                                <p className="mt-3.5 border-t border-[#f0efe9] pt-3 text-[13px] text-muted-foreground">
+                                    Without AI: read the text on this device from a{" "}
+                                    <button type="button" className="font-medium text-ink underline underline-offset-2 hover:text-zest disabled:opacity-50" onClick={() => fileInputRef.current?.click()} disabled={isImporting}>PDF</button>
+                                    {" "}or{" "}
+                                    <button type="button" className="font-medium text-ink underline underline-offset-2 hover:text-zest disabled:opacity-50" onClick={() => photoInputRef.current?.click()} disabled={isImporting}>photos</button>
+                                    {showPreview ? "." : ", or type the menu below."}
+                                </p>
+                                <input type="file" ref={aiInputRef} className="hidden" accept=".pdf,application/pdf,image/*,.heic,.heif" multiple onChange={handleAiUpload} />
+                                <input type="file" ref={fileInputRef} className="hidden" accept=".pdf,application/pdf" onChange={handleFileUpload} />
+                                <input type="file" ref={photoInputRef} className="hidden" accept="image/*" multiple onChange={handlePhotoUpload} />
+                            </div>
+                        )}
+
+                        {importTab === "json" && (
+                            <div className="rounded-2xl bg-panel px-5 py-4">
+                                <p className="font-medium">Use your own AI assistant</p>
+                                <ol className="mt-1.5 list-decimal space-y-0.5 pl-5 text-sm text-muted-foreground">
+                                    <li>Copy our prompt and give it to ChatGPT, Claude or Gemini with the restaurant’s PDF menu or photos of it.</li>
+                                    <li>Paste its answer below, or save it as a .json file and upload it.</li>
+                                </ol>
+                                <div className="mt-3.5 flex flex-wrap gap-2">
+                                    <Button variant="outline" size="sm" className="bg-white" onClick={copyPrompt}>
+                                        <Copy strokeWidth={1.6} /> Copy AI prompt
+                                    </Button>
+                                    <Button variant="outline" size="sm" className="bg-white" onClick={() => jsonInputRef.current?.click()}>
+                                        <FileUp strokeWidth={1.6} /> Upload .json file
+                                    </Button>
+                                    <Button variant="ghost" size="sm" onClick={loadSavedJson} disabled={isImporting}>
+                                        Load current menu
+                                    </Button>
+                                </div>
+                                <input type="file" ref={jsonInputRef} className="hidden" accept=".json,application/json,.txt,text/plain" onChange={handleJsonUpload} />
+                            </div>
+                        )}
+
+                        {!showPreview && (
+                            <div className="flex flex-col gap-2">
+                                <Label htmlFor="import-text">{importTab === "ai" ? "Menu text" : "Menu JSON"}</Label>
+                                <Textarea
+                                    id="import-text"
+                                    placeholder={importTab === "ai" ? "One dish per line. A line without a price starts a new category, e.g.\nMains\n101. Butter Chicken 14,50 €\n102. Naan 2,50" : "Paste the AI’s answer here. Extra text or ``` around the JSON is fine."}
+                                    className="min-h-[300px] resize-none bg-panel font-mono text-xs leading-relaxed"
+                                    value={importText}
+                                    onChange={(e) => {
+                                        setImportText(e.target.value)
+                                        if (importTab === "ai") setBulkMode("text")
+                                    }}
                                 />
                             </div>
-                            <div className="space-y-3">
-                                <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">Item Name</Label>
-                                <Input
-                                    value={formData.name}
-                                    onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                                    placeholder="Butter Chicken" className="h-14 bg-slate-100 border-none rounded-2xl font-black text-slate-800 focus:bg-white transition-all shadow-inner px-5"
-                                />
+                        )}
+
+                        {bulkMode === "json" && jsonCheck && (
+                            jsonCheck.ok ? (
+                                <div className="rounded-2xl bg-ok-bg px-5 py-3.5 text-sm text-ok" role="status">
+                                    <p className="font-medium">
+                                        Ready: {jsonCheck.items} {jsonCheck.items === 1 ? "dish" : "dishes"} in {jsonCheck.categories} {jsonCheck.categories === 1 ? "category" : "categories"}
+                                        {jsonCheck.bundles > 0 && `, ${jsonCheck.bundles} set ${jsonCheck.bundles === 1 ? "menu" : "menus"}`}
+                                    </p>
+                                    {jsonCheck.repaired && <p className="mt-0.5">Tidied up the AI’s formatting so it can be read.</p>}
+                                    {jsonCheck.warnings.length > 0 && (
+                                        <details className="mt-1.5">
+                                            <summary className="cursor-pointer">{jsonCheck.warnings.length} {jsonCheck.warnings.length === 1 ? "thing" : "things"} to check</summary>
+                                            <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-[13px]">
+                                                {jsonCheck.warnings.slice(0, 20).map((w, i) => <li key={i}>{w}</li>)}
+                                                {jsonCheck.warnings.length > 20 && <li>…and {jsonCheck.warnings.length - 20} more</li>}
+                                            </ul>
+                                        </details>
+                                    )}
+                                </div>
+                            ) : (
+                                <div className="rounded-2xl border border-danger-line px-5 py-3.5 text-sm" role="alert">
+                                    <p className="font-medium text-danger">Can’t read this yet</p>
+                                    <p className="mt-0.5 text-muted-foreground">{jsonCheck.error}</p>
+                                </div>
+                            )
+                        )}
+                        {showPreview && jsonCheck?.ok && (
+                            <ImportPreview menu={jsonCheck.menu} onEdit={() => switchImportTab("json")} />
+                        )}
+                        {showPreview && jsonCheck && !jsonCheck.ok && (
+                            <Button variant="outline" className="self-start" onClick={() => switchImportTab("json")}>Fix it in the JSON tab</Button>
+                        )}
+                        {bulkMode === "text" && importText.trim() && (
+                            <p className={cn("text-sm", textCount > 0 ? "text-ok" : "text-muted-foreground")} role="status">
+                                {textCount > 0
+                                    ? `Found ${textCount} ${textCount === 1 ? "dish" : "dishes"}. Check the text, then import.`
+                                    : "No dishes found yet. Each dish needs a code, a name and a price on one line."}
+                            </p>
+                        )}
+
+                        {validationErrors.length > 0 && (
+                            <div className="rounded-2xl border border-danger-line px-5 py-4" role="alert">
+                                <p className="flex items-center gap-2 text-sm font-medium text-danger">
+                                    <AlertCircle className="size-4" strokeWidth={1.8} />
+                                    {validationErrors.length} {validationErrors.length === 1 ? "problem" : "problems"} in the JSON
+                                </p>
+                                <ul className="mt-2.5 flex max-h-40 flex-col gap-1.5 overflow-y-auto text-[13px]">
+                                    {validationErrors.map((err, idx) => (
+                                        <li key={idx} className="flex gap-2">
+                                            <code className="shrink-0 rounded bg-[#fbf1ef] px-1.5 text-danger">{err.path.join(".") || "root"}</code>
+                                            <span className="text-muted-foreground">{err.message}</span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </div>
+                        )}
+                    </div>
+
+                    <DialogFooter className="border-t border-[#eeeeec] px-8 py-5">
+                        <Button variant="ghost" onClick={() => setIsBulkImportOpen(false)}>Cancel</Button>
+                        <Button
+                            onClick={handleImport}
+                            disabled={isImporting || !importText.trim() || (bulkMode === "json" ? !jsonCheck?.ok : textCount === 0)}
+                        >
+                            {readingStatus
+                                ? "Reading…"
+                                : isImporting
+                                ? "Importing…"
+                                : bulkMode === "json"
+                                    ? jsonCheck?.ok ? `Replace menu with ${jsonCheck.items} dishes` : "Replace menu"
+                                    : textCount > 0 ? `Replace menu with ${textCount} dishes` : "Replace menu"}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
+            {/* Add / edit item */}
+            <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
+                <DialogContent className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[560px]">
+                    <DialogHeader className="px-8 pt-7 pb-2 text-left">
+                        <DialogTitle className="text-2xl">{editingItem ? "Edit dish" : "Add a dish"}</DialogTitle>
+                    </DialogHeader>
+                    <div className="flex flex-col gap-5 overflow-y-auto px-8 py-5">
+                        <div className="grid grid-cols-[120px_minmax(0,1fr)] gap-4">
+                            <div className="flex flex-col gap-2">
+                                <Label htmlFor="item-code">Code</Label>
+                                <Input id="item-code" value={formData.code} onChange={(e) => setFormData({ ...formData, code: e.target.value })} placeholder="101" />
+                            </div>
+                            <div className="flex flex-col gap-2">
+                                <Label htmlFor="item-name">Name</Label>
+                                <Input id="item-name" value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} placeholder="Butter Chicken" />
                             </div>
                         </div>
-                        <div className="grid grid-cols-2 gap-6">
-                            <div className="space-y-3">
-                                <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">Category</Label>
+                        <div className="grid grid-cols-2 gap-4">
+                            <div className="flex flex-col gap-2">
+                                <Label>Category</Label>
                                 <Select
                                     value={formData.categoryId || "none"}
                                     onValueChange={(val) => {
@@ -854,41 +907,33 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
                                         })
                                     }}
                                 >
-                                    <SelectTrigger className="h-14 bg-slate-100 border-none rounded-2xl font-black text-slate-800 focus:bg-white transition-all shadow-inner px-5 shrink-0">
-                                        <SelectValue placeholder="Select Category" />
+                                    <SelectTrigger className="w-full" aria-label="Category">
+                                        <SelectValue placeholder="Choose a category" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                        <SelectItem value="none">Select Category</SelectItem>
+                                        <SelectItem value="none">Choose a category</SelectItem>
                                         {allCategories.filter(c => !c.parentId).map(cat => (
                                             <SelectItem key={cat.id} value={cat.id}>{cat.name}</SelectItem>
                                         ))}
                                     </SelectContent>
                                 </Select>
                             </div>
-                            <div className="space-y-3">
-                                <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">Subcategory</Label>
+                            <div className="flex flex-col gap-2">
+                                <Label>Subcategory</Label>
                                 <Select
                                     value={allCategories.find(c => c.name === formData.subCategory && c.parentId === formData.categoryId)?.id || "none"}
                                     onValueChange={(val) => {
                                         if (val === "none") {
-                                            setFormData({
-                                                ...formData,
-                                                subCategory: ""
-                                                // Note: categoryId stays as the main category ID
-                                            })
+                                            setFormData({ ...formData, subCategory: "" })
                                         } else {
                                             const sub = allCategories.find(c => c.id === val)
-                                            setFormData({
-                                                ...formData,
-                                                categoryId: val,
-                                                subCategory: sub?.name || ""
-                                            })
+                                            setFormData({ ...formData, categoryId: val, subCategory: sub?.name || "" })
                                         }
                                     }}
                                     disabled={!formData.categoryId}
                                 >
-                                    <SelectTrigger className="h-14 bg-slate-100 border-none rounded-2xl font-black text-slate-800 focus:bg-white transition-all shadow-inner px-5 shrink-0">
-                                        <SelectValue placeholder="Select Subcategory" />
+                                    <SelectTrigger className="w-full" aria-label="Subcategory">
+                                        <SelectValue placeholder="None" />
                                     </SelectTrigger>
                                     <SelectContent>
                                         <SelectItem value="none">None</SelectItem>
@@ -899,57 +944,33 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
                                 </Select>
                             </div>
                         </div>
-                        <div className="space-y-3">
-                            <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">Description (Optional)</Label>
-                            <Textarea
-                                value={formData.description}
-                                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                                placeholder="Tender chicken in creamy tomato sauce..." className="min-h-[120px] bg-slate-100 border-none rounded-2xl font-bold text-slate-700 focus:bg-white transition-all shadow-inner px-5 py-4 resize-none no-scrollbar"
-                            />
+                        <div className="flex flex-col gap-2">
+                            <Label htmlFor="item-desc">Description <span className="font-normal text-label">· optional</span></Label>
+                            <Textarea id="item-desc" rows={3} value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} placeholder="Tender chicken in a creamy tomato sauce" />
                         </div>
-                        <div className="space-y-3">
-                            <Label className="text-[10px] font-black text-slate-400 uppercase tracking-widest px-1">Price (€)</Label>
-                            <Input
-                                type="number" step="0.01"
-                                value={formData.price}
-                                onChange={(e) => setFormData({ ...formData, price: e.target.value })}
-                                placeholder="14.50" className="h-14 bg-slate-100 border-none rounded-2xl font-black text-slate-800 focus:bg-white transition-all shadow-inner px-5"
-                            />
+                        <div className="flex flex-col gap-2">
+                            <Label htmlFor="item-price">Price (€)</Label>
+                            <Input id="item-price" type="number" step="0.01" inputMode="decimal" className="max-w-[160px]" value={formData.price} onChange={(e) => setFormData({ ...formData, price: e.target.value })} placeholder="14.50" />
                         </div>
-                        <div className="flex bg-slate-50 p-6 rounded-3xl border border-slate-100 justify-between gap-4">
-                            <div className="flex items-center space-x-3">
-                                <Checkbox
-                                    id="isVeg" checked={formData.isVeg}
-                                    onCheckedChange={(c) => setFormData({ ...formData, isVeg: !!c })}
-                                    className="h-6 w-6 rounded-lg border-slate-300 data-[state=checked]:bg-indigo-600 data-[state=checked]:border-indigo-600"
-                                />
-                                <Label htmlFor="isVeg" className="font-black text-slate-700 text-sm">Vegetarian</Label>
-                            </div>
-                            <div className="flex items-center space-x-3">
-                                <Checkbox
-                                    id="isVegan" checked={formData.isVegan}
-                                    onCheckedChange={(c) => setFormData({ ...formData, isVegan: !!c })}
-                                    className="h-6 w-6 rounded-lg border-slate-300 data-[state=checked]:bg-indigo-600 data-[state=checked]:border-indigo-600"
-                                />
-                                <Label htmlFor="isVegan" className="font-black text-slate-700 text-sm">Vegan</Label>
-                            </div>
-                            <div className="flex items-center space-x-3">
-                                <Checkbox
-                                    id="isDrink" checked={formData.isDrink}
-                                    onCheckedChange={(c) => setFormData({ ...formData, isDrink: !!c })}
-                                    className="h-6 w-6 rounded-lg border-slate-300 data-[state=checked]:bg-indigo-600 data-[state=checked]:border-indigo-600"
-                                />
-                                <Label htmlFor="isDrink" className="font-black text-slate-700 text-sm">Drink</Label>
-                            </div>
-                        </div>
+                        <fieldset className="flex flex-wrap gap-x-6 gap-y-3 rounded-2xl bg-panel px-5 py-4">
+                            <legend className="sr-only">Diet and type</legend>
+                            {([["isVeg", "Vegetarian"], ["isVegan", "Vegan"], ["isDrink", "Drink"]] as const).map(([key, label]) => (
+                                <div key={key} className="flex items-center gap-2.5">
+                                    <Checkbox
+                                        id={key}
+                                        checked={formData[key]}
+                                        onCheckedChange={(c) => setFormData({ ...formData, [key]: !!c })}
+                                        className="size-5 rounded-md bg-white"
+                                    />
+                                    <Label htmlFor={key} className="font-normal">{label}</Label>
+                                </div>
+                            ))}
+                        </fieldset>
                     </div>
-                    <DialogFooter className="bg-slate-50 p-10 flex flex-col sm:flex-row gap-4 border-t rounded-b-[2.5rem]">
-                        <Button variant="ghost" onClick={() => setIsAddOpen(false)} className="font-black text-slate-400 h-14 px-8">Cancel</Button>
-                        <Button
-                            onClick={handleAddOrUpdate}
-                            className="bg-indigo-600 hover:bg-indigo-700 text-white font-black flex-1 rounded-2xl h-14 shadow-2xl shadow-indigo-100 text-lg transition-all active:scale-95"
-                        >
-                            {editingItem ? "Update Item" : "Save Menu Item"}
+                    <DialogFooter className="border-t border-[#eeeeec] px-8 py-5">
+                        <Button variant="ghost" onClick={() => setIsAddOpen(false)}>Cancel</Button>
+                        <Button onClick={handleAddOrUpdate} disabled={!formData.name.trim()}>
+                            {editingItem ? "Save changes" : "Add dish"}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
@@ -973,6 +994,124 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
                     onConfirm={onConfirmDeleteCategory}
                 />
             )}
-        </div >
-    );
+        </div>
+    )
+}
+
+function CategoryLink({ label, count, active, hidden, onClick }: { label: string; count: number; active: boolean; hidden?: boolean; onClick: () => void }) {
+    return (
+        <button
+            type="button"
+            onClick={onClick}
+            aria-pressed={active}
+            className={cn(
+                "flex h-9 shrink-0 items-center justify-between gap-3 rounded-[10px] px-2.5 text-left text-sm transition-colors",
+                active ? "bg-[#ededeb] font-medium text-ink" : "text-[#555] hover:bg-secondary hover:text-ink"
+            )}
+        >
+            <span className={cn("flex min-w-0 items-center gap-1.5 truncate", hidden && "text-quiet")}>
+                {hidden && <EyeOff className="size-3.5 shrink-0" strokeWidth={1.6} aria-label="Hidden" />}
+                <span className="truncate">{label}</span>
+            </span>
+            <span className="text-xs text-label">{count}</span>
+        </button>
+    )
+}
+
+function HiddenTag() {
+    return (
+        <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 text-xs text-muted-foreground">
+            <EyeOff className="size-3" strokeWidth={1.8} aria-hidden="true" /> Hidden
+        </span>
+    )
+}
+
+function DietTag({ tone, children }: { tone?: "ok"; children: React.ReactNode }) {
+    return (
+        <span className={cn(
+            "inline-flex items-center rounded-full px-2 py-0.5 text-xs",
+            tone === "ok" ? "bg-ok-bg text-ok" : "bg-secondary text-muted-foreground"
+        )}>
+            {children}
+        </span>
+    )
+}
+
+function GroupActions({ hidden, onToggle, onEdit, onDelete, label }: { hidden: boolean; onToggle: () => void; onEdit: () => void; onDelete: () => void; label: string }) {
+    const btn = "size-8 rounded-[10px] text-quiet hover:bg-secondary hover:text-ink"
+    return (
+        <div className="flex items-center gap-0.5">
+            <Button variant="ghost" size="icon" className={btn} onClick={onToggle} aria-label={hidden ? `Show ${label} to guests` : `Hide ${label} from guests`} title={hidden ? "Show to guests" : "Hide from guests"}>
+                {hidden ? <EyeOff className="size-4" strokeWidth={1.6} /> : <Eye className="size-4" strokeWidth={1.6} />}
+            </Button>
+            <Button variant="ghost" size="icon" className={btn} onClick={onEdit} aria-label={`Edit ${label}`} title="Edit">
+                <Pencil className="size-4" strokeWidth={1.6} />
+            </Button>
+            <Button variant="ghost" size="icon" className={cn(btn, "hover:bg-[#fbf1ef] hover:text-danger")} onClick={onDelete} aria-label={`Delete ${label}`} title="Delete">
+                <Trash2 className="size-4" strokeWidth={1.6} />
+            </Button>
+        </div>
+    )
+}
+
+function ImportPreview({ menu, onEdit }: { menu: NormalizedMenu; onEdit: () => void }) {
+    const money = (n: number | null) => (n == null ? "—" : `${n.toFixed(2).replace(".", ",")} ${menu.currency === "EUR" || !menu.currency ? "€" : menu.currency}`)
+    const known = new Set(menu.categories.map((c) => c.id))
+    const groups = [
+        ...menu.categories.map((c) => ({ key: c.id, name: c.name, items: menu.items.filter((i) => i.categoryId === c.id) })),
+        { key: "__other", name: "Other", items: menu.items.filter((i) => !known.has(i.categoryId)) },
+    ].filter((g) => g.items.length > 0)
+
+    return (
+        <div className="shrink-0 overflow-hidden rounded-2xl border border-line">
+            <div className="flex items-center justify-between gap-3 border-b border-line bg-panel px-5 py-3">
+                <p className="text-sm font-medium">{menu.restaurant ? `${menu.restaurant} · ` : ""}What will be imported</p>
+                <Button variant="ghost" size="sm" onClick={onEdit}>
+                    <Pencil strokeWidth={1.6} /> Edit as JSON
+                </Button>
+            </div>
+            <div className="divide-y divide-line">
+                {groups.map((g) => (
+                    <section key={g.key} className="px-5 py-3">
+                        <h4 className="text-[11px] font-semibold tracking-[0.06em] text-label uppercase">{g.name}</h4>
+                        <ul className="mt-1.5">
+                            {g.items.map((item) => (
+                                <li key={item.code} className="grid grid-cols-[48px_minmax(0,1fr)_auto] items-baseline gap-3 py-1.5 text-sm">
+                                    <span className="font-mono text-xs text-quiet">{item.code}</span>
+                                    <span className="min-w-0">
+                                        <span className="font-medium">{item.name}</span>
+                                        {item.diet.vegan ? <span className="ml-1.5 text-xs text-ok">Vegan</span> : item.diet.veg ? <span className="ml-1.5 text-xs text-ok">Veg</span> : null}
+                                        {item.description && <span className="block truncate text-[13px] text-muted-foreground">{item.description}</span>}
+                                        {item.options.length > 0 && (
+                                            <span className="block text-[13px] text-muted-foreground">
+                                                {item.options.map((o) => `${o.label} ${money(o.price)}`).join(" · ")}
+                                            </span>
+                                        )}
+                                    </span>
+                                    <span className="text-right font-medium tabular-nums">{money(item.price)}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </section>
+                ))}
+                {menu.bundles.length > 0 && (
+                    <section className="px-5 py-3">
+                        <h4 className="text-[11px] font-semibold tracking-[0.06em] text-label uppercase">Set menus</h4>
+                        <ul className="mt-1.5">
+                            {menu.bundles.map((b) => (
+                                <li key={b.code} className="grid grid-cols-[48px_minmax(0,1fr)_auto] items-baseline gap-3 py-1.5 text-sm">
+                                    <span className="font-mono text-xs text-quiet">{b.code}</span>
+                                    <span className="min-w-0">
+                                        <span className="font-medium">{b.name}</span>
+                                        <span className="block text-[13px] text-muted-foreground">{b.lines.join(" · ")}</span>
+                                    </span>
+                                    <span className="text-right font-medium tabular-nums">{money(b.price)}</span>
+                                </li>
+                            ))}
+                        </ul>
+                    </section>
+                )}
+            </div>
+        </div>
+    )
 }
