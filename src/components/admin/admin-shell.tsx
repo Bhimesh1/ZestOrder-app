@@ -76,7 +76,7 @@ export async function AdminShell({ activeSlug, children }: { activeSlug?: string
             </header>
 
             <main className="min-w-0 flex-1 px-4 py-8 sm:px-8 lg:px-12 lg:py-10">
-                <div className="mx-auto max-w-[1040px] lg:mx-0">{children}</div>
+                <div className="mx-auto w-full max-w-[1200px]">{children}</div>
             </main>
         </div>
     )
