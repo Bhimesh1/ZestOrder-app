@@ -3,7 +3,7 @@
 | | Address | Where it runs |
 |---|---|---|
 | **App** (this repo) | https://app-zestorder.bhimesh.de | IONOS VPS, Docker. Postgres runs on the same VPS, so the database costs nothing extra. |
-| **Landing page** ([ZestOrder](https://github.com/Bhimesh1/ZestOrder) repo) | https://zestorder.bhimesh.de | the same VPS, served by Caddy. A copy also runs free on Render at https://zestorder.onrender.com |
+| **Landing page** (`landing-page` repo) | https://zestorder.bhimesh.de | Render, free static site |
 
 ---
 
@@ -13,7 +13,7 @@ What runs on the server (`docker-compose.prod.yml`):
 
 | Container | What it does |
 |---|---|
-| `caddy` | Public entry on ports 80/443. Gets and renews HTTPS certificates automatically, sends app traffic to `app` and serves the landing page files from `./landing`. |
+| `caddy` | Public entry on ports 80/443. Gets and renews the HTTPS certificate automatically. |
 | `app` | The ZestOrder Next.js server. |
 | `migrate` | Runs once per deploy: applies new database migrations, then stops. |
 | `db` | PostgreSQL 16. Not reachable from the internet, only from `app`. |
@@ -23,7 +23,7 @@ What runs on the server (`docker-compose.prod.yml`):
 | Type | Host name | Points to | For |
 |---|---|---|---|
 | A | `app-zestorder` | the VPS's IPv4 address | the app |
-| A | `zestorder` | the VPS's IPv4 address | the landing page |
+| CNAME | `zestorder` | `zestorder.onrender.com` (the address Render shows for the site) | the landing page |
 
 Changes usually work within minutes, sometimes up to an hour.
 
@@ -49,7 +49,7 @@ echo '/swapfile none swap sw 0 0' >> /etc/fstab
 ```bash
 git clone https://github.com/Bhimesh1/menurelay.git /opt/zestorder
 cd /opt/zestorder
-git clone https://github.com/Bhimesh1/ZestOrder.git /opt/zestorder/landing   # the landing page
+git checkout rename/zestorder        # or main, once merged
 
 cp .env.production.example .env.production
 nano .env.production
@@ -57,7 +57,7 @@ nano .env.production
 
 Fill in:
 
-- `DOMAIN` and `LANDING_DOMAIN`: already filled in (`app-zestorder.bhimesh.de`, `zestorder.bhimesh.de`)
+- `DOMAIN`: `app-zestorder.bhimesh.de` (already filled in)
 - `POSTGRES_PASSWORD` and `AUTH_SECRET`: run `openssl rand -base64 32` twice and paste one result into each
 - `GEMINI_API_KEY`: your free key from https://aistudio.google.com/apikey
 
@@ -74,7 +74,7 @@ docker compose -f docker-compose.prod.yml ps          # app, db, caddy "running"
 docker compose -f docker-compose.prod.yml logs -f app # app logs (Ctrl+C to stop watching)
 ```
 
-Open https://app-zestorder.bhimesh.de and sign up, and https://zestorder.bhimesh.de for the landing page.
+Open https://app-zestorder.bhimesh.de and sign up.
 
 ### 1.6 Deploy an update
 
@@ -85,12 +85,6 @@ docker compose -f docker-compose.prod.yml --env-file .env.production up -d --bui
 ```
 
 Migrations run automatically before the new app starts.
-
-Landing page changes need no restart, only a pull:
-
-```bash
-git -C /opt/zestorder/landing pull
-```
 
 ### 1.7 Daily database backup
 
@@ -123,6 +117,12 @@ docker compose -f docker-compose.prod.yml exec -T db pg_restore -U zestorder -d 
 
 ---
 
-## 2. Landing page copy on Render (optional)
+## 2. Landing page on Render (free static site)
 
-The landing page also runs as a free Render static site at https://zestorder.onrender.com. It's built from the `main` branch of the ZestOrder repo and redeploys on every push. It's only a backup: `zestorder.bhimesh.de` points at the VPS, because a third custom domain on Render costs $0.25 a month.
+1. Render dashboard → **New → Blueprint** → connect the `menurelay-landing-page` repo, branch `rename/zestorder` (or `main` once merged).
+2. Render reads `render.yaml` and creates a static site called **zestorder**, live at `https://zestorder.onrender.com` (or a similar name if that one is taken).
+3. `render.yaml` already adds the custom domain `zestorder.bhimesh.de`. Add the CNAME from 1.1, then click **Verify** in the site's **Settings → Custom Domains**. Render then issues the HTTPS certificate.
+
+Static sites on Render are free and don't go to sleep.
+
+The landing page's Log in / Sign up links already point to https://app-zestorder.bhimesh.de.

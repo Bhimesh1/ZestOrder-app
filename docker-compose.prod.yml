@@ -1,4 +1,4 @@
-# ZestOrder on a VPS: app + Postgres + landing page, with automatic HTTPS (Caddy).
+# ZestOrder on a VPS: app + Postgres + automatic HTTPS (Caddy).
 #   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
 # See DEPLOY.md.
 services:
@@ -54,10 +54,8 @@ services:
       - "443:443/udp"
     environment:
       DOMAIN: ${DOMAIN:?set DOMAIN in .env.production}
-      LANDING_DOMAIN: ${LANDING_DOMAIN:?set LANDING_DOMAIN in .env.production}
     volumes:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - ./landing:/srv/landing:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
