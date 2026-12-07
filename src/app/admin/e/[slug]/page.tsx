@@ -80,7 +80,7 @@ export default async function EventAdminPage({ params }: { params: Promise<{ slu
                         Orders <span className="font-normal text-label">{event.guestOrders.length}</span>
                     </TabsTrigger>
                     <TabsTrigger value="menu" className={tabClass}>
-                        Menu <span className="font-normal text-label">{event.menuItems.length}</span>
+                        Menu <span className="font-normal text-label">{event.menuItems.length + event.bundles.length}</span>
                     </TabsTrigger>
                     <TabsTrigger value="settings" className={tabClass}>
                         Settings
@@ -91,7 +91,7 @@ export default async function EventAdminPage({ params }: { params: Promise<{ slu
                     <OrdersTab event={event} orders={event.guestOrders} />
                 </TabsContent>
                 <TabsContent value="menu" className="mt-6 outline-none">
-                    <MenuTab eventId={event.id} initialItems={event.menuItems} initialMenuJson={event.menuJson} />
+                    <MenuTab eventId={event.id} initialItems={event.menuItems} initialBundles={event.bundles} initialMenuJson={event.menuJson} />
                 </TabsContent>
                 <TabsContent value="settings" className="mt-2 outline-none">
                     <SettingsTab event={event} />

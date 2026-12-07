@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useRef, useEffect, useMemo, Fragment } from "react"
-import { MenuItem } from "@prisma/client"
+import { Bundle, BundleLine, MenuItem } from "@prisma/client"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
@@ -27,10 +27,11 @@ import { DeleteCategoryDialog } from "./delete-category-dialog"
 interface MenuTabProps {
     eventId: string
     initialItems: MenuItem[]
+    initialBundles: (Bundle & { lines: BundleLine[] })[]
     initialMenuJson: any
 }
 
-export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps) {
+export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson }: MenuTabProps) {
     const [items, setItems] = useState<MenuItem[]>(initialItems)
     const [importText, setImportText] = useState("")
     const [isImporting, setIsImporting] = useState(false)
@@ -543,6 +544,13 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
         return a.localeCompare(b)
     })
     const visibleCategories = activeCat ? categories.filter(c => c === activeCat) : categories
+    // Set menus: shown above the dishes, hidden while a category is picked, filtered by the search box
+    const courseText = (b: MenuTabProps["initialBundles"][number]) =>
+        b.lines.map((l) => (l.qty > 1 ? `${l.qty}× ${l.label}` : l.label)).join(" · ")
+    const shownBundles = activeCat ? [] : initialBundles.filter((b) => {
+        const q = searchTerm.trim().toLowerCase()
+        return !q || `${b.code} ${b.name} ${b.description ?? ""} ${courseText(b)}`.toLowerCase().includes(q)
+    })
 
     const rowGrid = "grid grid-cols-[64px_minmax(0,1fr)_132px_84px_64px_84px] items-center gap-4 px-2"
     const iconBtn = "size-9 rounded-[10px] text-quiet hover:bg-secondary hover:text-ink"
@@ -638,8 +646,31 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
                             <span>Code</span><span>Dish</span><span>Diet</span><span className="text-right">Price</span><span className="text-center">Visible</span><span />
                         </div>
 
+                        {shownBundles.length > 0 && (
+                            <section aria-label="Set menus">
+                                <div className="flex items-center gap-2.5 px-2 pt-7 pb-2">
+                                    <h3 className="text-[15px] font-medium">Set menus</h3>
+                                    <span className="text-sm text-label">{shownBundles.length}</span>
+                                </div>
+                                {shownBundles.map((b) => (
+                                    <div key={b.id} className={cn(rowGrid, "border-t border-hair py-3.5 text-sm")}>
+                                        <span className="text-label">{b.code}</span>
+                                        <div className="min-w-0">
+                                            <div className="font-medium">{b.name}</div>
+                                            {b.description && <p className="mt-0.5 text-[13px] text-muted-foreground">{b.description}</p>}
+                                            {b.lines.length > 0 && <p className="mt-0.5 text-[13px] text-muted-foreground">{courseText(b)}</p>}
+                                        </div>
+                                        <div className="flex flex-wrap gap-1"><DietTag>Set menu</DietTag></div>
+                                        <span className="text-right font-medium">{`${b.price.toFixed(2)} €`}</span>
+                                        <span />
+                                        <span />
+                                    </div>
+                                ))}
+                            </section>
+                        )}
+
                         {items.length === 0 ? (
-                            <div className="px-2 py-16 text-center">
+                            initialBundles.length > 0 ? null : <div className="px-2 py-16 text-center">
                                 <p className="text-[15px] font-medium">No dishes yet</p>
                                 <p className="mt-1 text-muted-foreground">Import a menu with an AI assistant, from a PDF or photos, or add dishes one by one.</p>
                                 <div className="mt-5 flex justify-center gap-2">
@@ -648,7 +679,7 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
                                 </div>
                             </div>
                         ) : visibleCategories.length === 0 ? (
-                            <p className="px-2 py-10 text-muted-foreground">Nothing matches “{searchTerm}”.</p>
+                            shownBundles.length > 0 ? null : <p className="px-2 py-10 text-muted-foreground">Nothing matches “{searchTerm}”.</p>
                         ) : (
                             visibleCategories.map((category) => {
                                 const cat = findCat(category)
