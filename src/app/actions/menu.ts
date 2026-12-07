@@ -36,173 +36,213 @@ export async function saveMenuJson(eventId: string, json: any) {
     }
 }
 
+/** The event's menu as it is now, in the import JSON format (for editing in the JSON tab). */
 export async function getMenuJson(eventId: string) {
-    const event = await prisma.event.findUnique({
-        where: { id: eventId },
-        select: { menuJson: true } as any
-    })
-    return (event as any)?.menuJson || null
-}
-
-export async function importMenuFromJson(eventId: string, json: any) {
     const session = await auth()
     if (!session?.user?.id) throw new Error("Unauthorized")
+    const event = await prisma.event.findUnique({
+        where: { id: eventId },
+        select: {
+            userId: true,
+            restaurantName: true,
+            categories: { orderBy: { sort: "asc" } },
+            menuItems: { orderBy: [{ sortOrder: "asc" }, { code: "asc" }], include: { options: true, images: { orderBy: { sort: "asc" } } } },
+            bundles: { include: { lines: true } },
+        },
+    })
+    if (!event || event.userId !== session.user.id) throw new Error("Unauthorized")
+    if (event.menuItems.length === 0 && event.bundles.length === 0) return null
+
+    const top = event.categories.filter((c) => !c.parentId)
+    const keyOf = (categoryId: string) => {
+        const cat = event.categories.find((c) => c.id === categoryId)
+        const parent = cat?.parentId ? event.categories.find((c) => c.id === cat.parentId) : cat
+        return parent?.key ?? "general"
+    }
+    return {
+        restaurant: event.restaurantName ?? null,
+        currency: "EUR",
+        categories: top.map((c) => ({ id: c.key, name: c.name, type: c.type })),
+        items: event.menuItems.map((i) => ({
+            code: i.code,
+            name: i.name,
+            description: i.description,
+            categoryId: keyOf(i.categoryId),
+            subCategory: i.subCategory,
+            price: i.price,
+            diet: { veg: i.isVeg, vegan: i.isVegan },
+            images: i.images.map((img) => img.url),
+            tags: i.tags,
+            options: i.options.map((o) => ({ label: o.label, metaQty: o.metaQty, price: o.price })),
+        })),
+        bundles: event.bundles.map((b) => ({
+            code: b.code,
+            name: b.name,
+            description: b.description,
+            price: b.price,
+            lines: b.lines.map((l) => (l.qty > 1 ? `${l.qty}x ${l.label}` : l.label)),
+        })),
+    }
+}
+
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+/** A code not in `taken`: "X7" → the next free X number, "45" → "45-2", "45-3"… */
+function freeCode(code: string, taken: Set<string>) {
+    const numbered = code.match(/^([A-Za-z]+)(\d+)$/)
+    if (numbered && /^[XM]$/i.test(numbered[1])) {
+        let n = Number(numbered[2])
+        while (taken.has(`${numbered[1]}${n}`.toLowerCase())) n++
+        return `${numbered[1]}${n}`
+    }
+    let n = 2
+    while (taken.has(`${code}-${n}`.toLowerCase())) n++
+    return `${code}-${n}`
+}
+
+/** "2x Some Item" → { label: "Some Item", qty: 2 } */
+function bundleLine(line: string) {
+    const match = line.trim().match(/^(\d+)\s*[x×]\s+(.+)$/i)
+    return match ? { label: match[2].trim(), qty: Math.max(1, parseInt(match[1])), note: null } : { label: line.trim(), qty: 1, note: null }
+}
+
+/**
+ * Import a menu. "replace" (the default) clears the event's menu first. "add" keeps it: new dishes
+ * and set menus are added, one with the same code and name as an existing one updates it, and one
+ * whose code is taken by a different dish gets a free code.
+ */
+export async function importMenuFromJson(eventId: string, json: any, mode: "replace" | "add" = "replace") {
+    const session = await auth()
+    if (!session?.user?.id) throw new Error("Unauthorized")
+    const owner = await prisma.event.findUnique({ where: { id: eventId }, select: { userId: true } })
+    if (!owner || owner.userId !== session.user.id) throw new Error("Unauthorized")
 
     try {
         // Tolerate AI-style JSON: number codes, "14,50 €" prices, category names, duplicates…
         const validated = menuJsonSchema.parse(normalizeMenuJson(json).menu)
+        const result = { added: 0, updated: 0, recoded: [] as { name: string; from: string; to: string }[] }
 
         await prisma.$transaction(async (tx) => {
-            // Strategy 1: Wipe + Replace
-            await tx.bundleLine.deleteMany({ where: { bundle: { eventId } } })
-            await tx.bundle.deleteMany({ where: { eventId } })
-            await tx.menuItemOption.deleteMany({ where: { item: { eventId } } })
-            await tx.menuItemImage.deleteMany({ where: { item: { eventId } } })
-            await tx.menuItem.deleteMany({ where: { eventId } })
-            await tx.category.deleteMany({ where: { eventId } })
-
-            // 1. Create Categories
-            const categoriesMap: Record<string, string> = {}
-            for (const cat of validated.categories) {
-                const created = await tx.category.create({
-                    data: {
-                        eventId,
-                        key: cat.id,
-                        name: cat.name,
-                        sort: cat.sort,
-                        type: cat.type,
-                    }
-                })
-                categoriesMap[cat.id] = created.id
+            if (mode === "replace") {
+                await tx.bundleLine.deleteMany({ where: { bundle: { eventId } } })
+                await tx.bundle.deleteMany({ where: { eventId } })
+                await tx.menuItemOption.deleteMany({ where: { item: { eventId } } })
+                await tx.menuItemImage.deleteMany({ where: { item: { eventId } } })
+                await tx.menuItem.deleteMany({ where: { eventId } })
+                await tx.category.deleteMany({ where: { eventId } })
             }
 
-            // 2. Create or Update Items
-            for (const item of validated.items) {
-                const categoryInternalId = categoriesMap[item.categoryId]
-                if (!categoryInternalId) {
-                    throw new Error(`Category link failed: Category ID "${item.categoryId}" not found in categories list.`)
+            // 1. Categories: when adding, a category with the same name (or key) is reused
+            const existingCats = mode === "add" ? await tx.category.findMany({ where: { eventId, parentId: null } }) : []
+            const usedKeys = new Set((mode === "add" ? await tx.category.findMany({ where: { eventId }, select: { key: true } }) : []).map((c) => c.key))
+            let nextSort = existingCats.reduce((m, c) => Math.max(m, c.sort + 1), 0)
+            const categoriesMap: Record<string, { id: string; name: string; type: string }> = {}
+            for (const cat of validated.categories) {
+                const found = existingCats.find((c) => sameName(c.name, cat.name)) ?? existingCats.find((c) => c.key === cat.id)
+                if (found) {
+                    categoriesMap[cat.id] = { id: found.id, name: found.name, type: found.type }
+                    continue
                 }
-
-                // Check if item already exists
-                const existingItem = await tx.menuItem.findUnique({
-                    where: {
-                        eventId_code: {
-                            eventId,
-                            code: item.code
-                        }
-                    }
+                let key = cat.id
+                while (usedKeys.has(key)) key = `${key}-2`
+                usedKeys.add(key)
+                const created = await tx.category.create({
+                    data: { eventId, key, name: cat.name, sort: mode === "add" ? nextSort++ : cat.sort, type: cat.type },
                 })
+                categoriesMap[cat.id] = { id: created.id, name: created.name, type: created.type }
+            }
+
+            // 2. Dishes
+            const existingItems = mode === "add" ? await tx.menuItem.findMany({ where: { eventId }, select: { id: true, code: true, name: true } }) : []
+            const takenItemCodes = new Set(existingItems.map((i) => i.code.toLowerCase()))
+            for (const item of validated.items) {
+                const cat = categoriesMap[item.categoryId]
+                if (!cat) throw new Error(`Category link failed: Category ID "${item.categoryId}" not found in categories list.`)
+
+                let code = item.code
+                const clash = existingItems.find((i) => i.code.toLowerCase() === code.toLowerCase())
+                const same = clash && sameName(clash.name, item.name) ? clash : null
+                if (clash && !same) {
+                    code = freeCode(code, takenItemCodes)
+                    result.recoded.push({ name: item.name, from: item.code, to: code })
+                }
+                takenItemCodes.add(code.toLowerCase())
 
                 const itemData = {
-                    categoryId: categoryInternalId,
-                    code: item.code,
+                    categoryId: cat.id,
+                    code,
                     name: item.name,
                     description: item.description,
-                    category: validated.categories.find(c => c.id === item.categoryId)?.name || "General",
+                    category: cat.name,
                     subCategory: item.subCategory,
                     price: item.price,
                     isVeg: item.diet?.veg || false,
                     isVegan: item.diet?.vegan || false,
-                    isDrink: validated.categories.find(c => c.id === item.categoryId)?.type === "DRINK",
+                    isDrink: cat.type === "DRINK",
                     tags: item.tags || [],
                 }
 
-                let createdItem
-                if (existingItem) {
-                    // Update existing item
-                    createdItem = await tx.menuItem.update({
-                        where: { id: existingItem.id },
-                        data: itemData
-                    })
-
-                    // Delete old images and options
-                    await tx.menuItemImage.deleteMany({ where: { itemId: existingItem.id } })
-                    await tx.menuItemOption.deleteMany({ where: { itemId: existingItem.id } })
+                let saved
+                if (same) {
+                    saved = await tx.menuItem.update({ where: { id: same.id }, data: itemData })
+                    await tx.menuItemImage.deleteMany({ where: { itemId: same.id } })
+                    await tx.menuItemOption.deleteMany({ where: { itemId: same.id } })
+                    result.updated++
                 } else {
-                    // Create new item
-                    createdItem = await tx.menuItem.create({
-                        data: {
-                            eventId,
-                            ...itemData
-                        }
-                    })
+                    saved = await tx.menuItem.create({ data: { eventId, ...itemData } })
+                    result.added++
                 }
 
                 if (item.images && item.images.length > 0) {
-                    await tx.menuItemImage.createMany({
-                        data: item.images.map((url, i) => ({
-                            itemId: createdItem.id,
-                            url,
-                            sort: i
-                        }))
-                    })
+                    await tx.menuItemImage.createMany({ data: item.images.map((url, i) => ({ itemId: saved.id, url, sort: i })) })
                 }
-
                 if (item.options && item.options.length > 0) {
                     await tx.menuItemOption.createMany({
-                        data: item.options.map(opt => ({
-                            itemId: createdItem.id,
-                            label: opt.label,
-                            metaQty: opt.metaQty,
-                            price: opt.price
-                        }))
+                        data: item.options.map((opt) => ({ itemId: saved.id, label: opt.label, metaQty: opt.metaQty, price: opt.price })),
                     })
                 }
             }
 
-            // 3. Create Bundles
+            // 3. Set menus, matched the same way
+            const existingBundles = mode === "add" ? await tx.bundle.findMany({ where: { eventId }, select: { id: true, code: true, name: true } }) : []
+            const takenBundleCodes = new Set(existingBundles.map((b) => b.code.toLowerCase()))
             for (const bundle of validated.bundles) {
-                const createdBundle = await tx.bundle.create({
-                    data: {
-                        eventId,
-                        code: bundle.code,
-                        name: bundle.name,
-                        description: bundle.description,
-                        price: bundle.price,
-                    }
-                })
-
-                if (bundle.lines && bundle.lines.length > 0) {
-                    // Parse "2x Some Item" string format
-                    const parsedLines: { label: string; qty: number; note: null }[] = bundle.lines.map((lineStr: string) => {
-                        const match = lineStr.match(/^(\d+)x\s+(.+)$/i)
-                        if (match) {
-                            return {
-                                label: match[2].trim(),
-                                qty: parseInt(match[1]),
-                                note: null
-                            }
-                        }
-                        return {
-                            label: lineStr.trim(),
-                            qty: 1,
-                            note: null
-                        }
-                    })
-
-                    await tx.bundleLine.createMany({
-                        data: parsedLines.map(line => ({
-                            bundleId: createdBundle.id,
-                            label: line.label,
-                            note: line.note,
-                            qty: line.qty
-                        }))
-                    })
+                let code = bundle.code
+                const clash = existingBundles.find((b) => b.code.toLowerCase() === code.toLowerCase())
+                const same = clash && sameName(clash.name, bundle.name) ? clash : null
+                if (clash && !same) {
+                    code = freeCode(code, takenBundleCodes)
+                    result.recoded.push({ name: bundle.name, from: bundle.code, to: code })
                 }
+                takenBundleCodes.add(code.toLowerCase())
+
+                const data = { code, name: bundle.name, description: bundle.description, price: bundle.price }
+                let bundleId: string
+                if (same) {
+                    await tx.bundle.update({ where: { id: same.id }, data })
+                    await tx.bundleLine.deleteMany({ where: { bundleId: same.id } })
+                    bundleId = same.id
+                    result.updated++
+                } else {
+                    bundleId = (await tx.bundle.create({ data: { eventId, ...data } })).id
+                    result.added++
+                }
+                const lines = (bundle.lines ?? []).map(bundleLine).filter((l) => l.label)
+                if (lines.length > 0) await tx.bundleLine.createMany({ data: lines.map((l) => ({ bundleId, ...l })) })
             }
 
-            // 4. Update Event JSON backup and restaurant name
+            // 4. Keep the imported JSON as a backup, and the restaurant name
             await tx.event.update({
                 where: { id: eventId },
                 data: {
-                    menuJson: validated as any,
-                    restaurantName: validated.restaurant || undefined
-                }
+                    menuJson: mode === "replace" ? (validated as any) : undefined,
+                    restaurantName: validated.restaurant || undefined,
+                },
             })
         }, { maxWait: 10_000, timeout: 120_000 })
 
         revalidatePath(`/admin/e/[slug]`, "page")
-        return { success: true }
+        return { success: true, ...result }
     } catch (error: any) {
         console.error("Import Error:", error)
         if (error.issues) {
@@ -329,12 +369,6 @@ async function ownBundle(id: string) {
     return bundle
 }
 
-/** "2x Naan" → { label: "Naan", qty: 2 } */
-function parseCourse(line: string) {
-    const match = line.trim().match(/^(\d+)\s*[x×]\s+(.+)$/i)
-    return match ? { label: match[2].trim(), qty: Math.max(1, parseInt(match[1])) } : { label: line.trim(), qty: 1 }
-}
-
 export async function updateBundle(
     id: string,
     data: { code?: string; name?: string; description?: string | null; price?: number; isHidden?: boolean; courses?: string[] }
@@ -363,7 +397,7 @@ export async function updateBundle(
         })
         if (data.courses) {
             await tx.bundleLine.deleteMany({ where: { bundleId: id } })
-            const lines = data.courses.map((c) => c.trim()).filter(Boolean).map(parseCourse)
+            const lines = data.courses.map((c) => c.trim()).filter(Boolean).map(bundleLine)
             if (lines.length > 0) await tx.bundleLine.createMany({ data: lines.map((l) => ({ bundleId: id, ...l })) })
         }
     })
