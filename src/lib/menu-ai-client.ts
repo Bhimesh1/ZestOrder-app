@@ -35,7 +35,7 @@ async function shrinkPhoto(file: File): Promise<File> {
 export async function readMenuWithAi(
     files: File[],
     onProgress: (message: string) => void,
-): Promise<{ ok: true; json: string } | { ok: false; error: string }> {
+): Promise<{ ok: true; json: string } | { ok: false; error: string; fallback: boolean }> {
     const form = new FormData()
     for (let i = 0; i < files.length; i++) {
         const file = files[i]
@@ -57,11 +57,14 @@ export async function readMenuWithAi(
         const res = await fetch("/api/menu-ai", { method: "POST", body: form })
         const body = await res.json().catch(() => null)
         if (!res.ok || !body?.menu) {
-            return { ok: false, error: body?.error ?? `Reading the menu failed (${res.status}). Try again.` }
+            // Busy, out of free quota, not set up or unreachable: worth reading the files on the device instead.
+            // Not for sign-in, file type or size problems, which reading on the device wouldn't fix.
+            const fallback = res.status === 429 || res.status >= 500 || (res.ok && !body?.menu)
+            return { ok: false, error: body?.error ?? `Reading the menu failed (${res.status}). Try again.`, fallback }
         }
         return { ok: true, json: JSON.stringify(body.menu, null, 2) }
     } catch {
-        return { ok: false, error: "Couldn't reach ZestOrder's server. Check the connection and try again." }
+        return { ok: false, error: "Couldn't reach ZestOrder's server. Check the connection and try again.", fallback: false }
     } finally {
         clearInterval(timer)
     }

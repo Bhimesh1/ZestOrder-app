@@ -15,7 +15,7 @@ import { deleteMenuItem, deleteAllMenuItems, addMenuItem, updateMenuItem, import
 import { getCategories, updateCategory, createCategory, deleteCategory } from "@/app/actions/category"
 import { extractTextFromPDF } from "@/app/actions/pdf"
 import { menuJsonSchema } from "@/lib/validations"
-import { AI_MENU_PROMPT, menuTextToJson, normalizeMenuJson, parseMenuJson, type NormalizedMenu } from "@/lib/menu-import"
+import { AI_MENU_PROMPT, countLabel, menuTextToJson, normalizeMenuJson, parseMenuJson, type NormalizedMenu } from "@/lib/menu-import"
 import { readMenuPhotos, unsupportedPhoto } from "@/lib/ocr"
 import { readMenuWithAi } from "@/lib/menu-ai-client"
 import { toast } from "sonner"
@@ -210,9 +210,9 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
             setImportText((prev) => (prev.trim() && bulkMode === "text" ? `${prev.trim()}\n\n${text}` : text))
             setBulkMode("text")
             setImportTab("ai")
-            const count = menuTextToJson(text).items.length
-            toast.success(count > 0
-                ? `Read ${count} ${count === 1 ? "dish" : "dishes"} from the ${files.length === 1 ? "photo" : "photos"}. Check the text, then import.`
+            const found = menuTextToJson(text)
+            toast.success(found.items.length + found.bundles.length > 0
+                ? `Read ${countLabel(found.items.length, found.bundles.length)} from the ${files.length === 1 ? "photo" : "photos"}. Check the text, then import.`
                 : "Text read from the photo. Check it, then import.")
         } catch (error) {
             console.error("Photo reading failed:", error)
@@ -221,6 +221,24 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
             setIsImporting(false)
             setReadingStatus(null)
         }
+    }
+
+    /** Reads PDFs (their text) and photos (OCR in the browser) without the AI. Returns "" if nothing was found. */
+    const readWithoutAi = async (files: File[]) => {
+        const isPdf = (f: File) => f.type === "application/pdf" || /\.pdf$/i.test(f.name)
+        const pdfs = files.filter(isPdf)
+        const photos = files.filter((f) => !isPdf(f) && !unsupportedPhoto(f))
+        const texts: string[] = []
+        for (let i = 0; i < pdfs.length; i++) {
+            setReadingStatus(pdfs.length > 1 ? `Reading PDF ${i + 1} of ${pdfs.length}…` : "Reading the PDF…")
+            const formData = new FormData()
+            formData.append("file", pdfs[i])
+            const text = await extractTextFromPDF(formData)
+            // A scanned PDF has no text layer, only page markers like "-- 1 of 2 --"
+            if (text.replace(/--\s*\d+\s*of\s*\d+\s*--/g, "").trim()) texts.push(text.trim())
+        }
+        if (photos.length > 0) texts.push((await readMenuPhotos(photos, setReadingStatus)).trim())
+        return texts.filter(Boolean).join("\n\n")
     }
 
     const handleAiUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -232,14 +250,36 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
         setValidationErrors([])
         try {
             const result = await readMenuWithAi(files, setReadingStatus)
-            if (!result.ok) {
+            if (result.ok) {
+                setImportText(result.json)
+                setBulkMode("json")
+                setImportTab("ai")
+                toast.success("Menu read. Check the dishes, then import.")
+                return
+            }
+            if (!result.fallback) {
                 toast.error(result.error, { duration: 8000 })
                 return
             }
-            setImportText(result.json)
-            setBulkMode("json")
+
+            // The free AI is busy, out of quota or not set up: read the files on this device instead
+            setReadingStatus("The AI is busy, reading the menu on this device instead…")
+            let text = ""
+            try {
+                text = await readWithoutAi(files)
+            } catch (error) {
+                console.error("Reading without AI failed:", error)
+            }
+            if (!text) {
+                toast.error(`${result.error} Reading it on this device found no text either: try sharper photos, or try the AI again in a minute.`, { duration: 10000 })
+                return
+            }
+            setImportText(text)
+            setBulkMode("text")
             setImportTab("ai")
-            toast.success("Menu read. Check the dishes, then import.")
+            const found = menuTextToJson(text)
+            const what = found.items.length + found.bundles.length > 0 ? countLabel(found.items.length, found.bundles.length) : "the text"
+            toast.warning(`The AI is busy, so the menu was read on this device instead: found ${what}. Check the text, then import, or try the AI again in a minute.`, { duration: 10000 })
         } finally {
             setIsImporting(false)
             setReadingStatus(null)
@@ -321,7 +361,7 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
                 }
             } else {
                 const json = menuTextToJson(importText)
-                if (json.items.length === 0) {
+                if (json.items.length === 0 && json.bundles.length === 0) {
                     toast.error("No dishes found. Put one dish per line, like “101. Butter Chicken 14,50”.")
                     return
                 }
@@ -330,7 +370,7 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
                 if (res.errorType) {
                     toast.error(res.message || "Import failed")
                 } else {
-                    toast.success(`Imported ${json.items.length} dishes`)
+                    toast.success(`Imported ${countLabel(json.items.length, json.bundles.length)}`)
                     setImportText("")
                     setIsBulkImportOpen(false)
                     router.refresh()
@@ -434,10 +474,13 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
         return { ok: true as const, menu, items: menu.items.length, categories: menu.categories.length, bundles: menu.bundles.length, warnings, repaired: parsed.repaired }
     }, [bulkMode, importText])
 
-    const textCount = useMemo(
-        () => (bulkMode === "text" && importText.trim() ? menuTextToJson(importText).items.length : 0),
-        [bulkMode, importText]
-    )
+    // Dishes and set menus found in the text, e.g. "3 dishes and 1 set menu"
+    const textFound = useMemo(() => {
+        if (bulkMode !== "text" || !importText.trim()) return { total: 0, label: "" }
+        const { items, bundles } = menuTextToJson(importText)
+        return { total: items.length + bundles.length, label: countLabel(items.length, bundles.length) }
+    }, [bulkMode, importText])
+    const textCount = textFound.total
 
     // Opening the JSON tab with menu text in hand turns the text into JSON to edit
     const switchImportTab = (tab: "ai" | "json") => {
@@ -445,7 +488,7 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
         if (tab === "json" && bulkMode === "text") {
             if (importText.trim()) {
                 const menu = menuTextToJson(importText)
-                if (menu.items.length > 0) setImportText(JSON.stringify(menu, null, 2))
+                if (menu.items.length + menu.bundles.length > 0) setImportText(JSON.stringify(menu, null, 2))
             }
             setBulkMode("json")
         }
@@ -834,7 +877,7 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
                         {bulkMode === "text" && importText.trim() && (
                             <p className={cn("text-sm", textCount > 0 ? "text-ok" : "text-muted-foreground")} role="status">
                                 {textCount > 0
-                                    ? `Found ${textCount} ${textCount === 1 ? "dish" : "dishes"}. Check the text, then import.`
+                                    ? `Found ${textFound.label}. Check the text, then import.`
                                     : "No dishes found yet. Each dish needs a code, a name and a price on one line."}
                             </p>
                         )}
@@ -869,7 +912,7 @@ export function MenuTab({ eventId, initialItems, initialMenuJson }: MenuTabProps
                                 ? "Importing…"
                                 : bulkMode === "json"
                                     ? jsonCheck?.ok ? `Replace menu with ${jsonCheck.items} dishes` : "Replace menu"
-                                    : textCount > 0 ? `Replace menu with ${textCount} dishes` : "Replace menu"}
+                                    : textCount > 0 ? `Replace menu with ${textFound.label}` : "Replace menu"}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
