@@ -1,0 +1,43 @@
+# Shared services for every app on this VPS: one Postgres and one Caddy (HTTPS).
+# Lives in /opt/platform on the server. Start or update with:  docker compose up -d
+# Apps join the "platform" network; see DEPLOY.md, "Adding another app".
+name: platform
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in /opt/platform/.env}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks: [platform]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # No published port: only containers on the "platform" network can reach it.
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./sites:/etc/caddy/sites:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [platform]
+
+networks:
+  platform:
+    name: platform
+
+volumes:
+  pg_data:
+  caddy_data:
+  caddy_config:

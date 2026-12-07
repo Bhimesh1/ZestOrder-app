@@ -1,0 +1,14 @@
+#!/bin/sh
+# Creates a database and a user of the same name for a new app, and prints its DATABASE_URL.
+#   new-app-db myapp >> /opt/myapp/.env.production   (writes DATABASE_URL=... into the app's env file)
+set -eu
+name="${1:?usage: new-app-db <name>   (lowercase letters, digits, _)}"
+case "$name" in *[!a-z0-9_]*|[0-9]*) echo "Use lowercase letters, digits and _ only, starting with a letter." >&2; exit 1 ;; esac
+cd /opt/platform
+pass=$(openssl rand -hex 32)
+docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -q -U postgres <<SQL
+CREATE ROLE "$name" LOGIN PASSWORD '$pass';
+CREATE DATABASE "$name" OWNER "$name";
+REVOKE ALL ON DATABASE "$name" FROM PUBLIC;
+SQL
+echo "DATABASE_URL=postgresql://$name:$pass@postgres:5432/$name"

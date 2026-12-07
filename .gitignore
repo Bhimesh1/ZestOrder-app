@@ -45,3 +45,6 @@ next-env.d.ts
 # keep the template, and never commit database dumps
 !.env.production.example
 /backups/
+
+# Shared VPS stack: example env file is safe to commit
+!deploy/platform/.env.example
