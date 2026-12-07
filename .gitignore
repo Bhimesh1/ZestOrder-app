@@ -45,3 +45,5 @@ next-env.d.ts
 # keep the template, and never commit database dumps
 !.env.production.example
 /backups/
+# landing page checkout on the VPS (its own repo)
+/landing/
