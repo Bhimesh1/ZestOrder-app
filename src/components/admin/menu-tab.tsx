@@ -11,11 +11,11 @@ import { Label } from "@/components/ui/label"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Plus, Trash2, Pencil, Search, FileUp, AlertCircle, Eye, EyeOff, Copy, X, Sparkles } from "lucide-react"
-import { deleteMenuItem, deleteAllMenuItems, addMenuItem, updateMenuItem, importMenuFromJson, getMenuJson, deleteCategory as deleteCategoryFromMenu } from "@/app/actions/menu"
+import { deleteMenuItem, deleteAllMenuItems, addMenuItem, updateMenuItem, importMenuFromJson, getMenuJson, updateBundle, deleteBundle, deleteCategory as deleteCategoryFromMenu } from "@/app/actions/menu"
 import { getCategories, updateCategory, createCategory, deleteCategory } from "@/app/actions/category"
 import { extractTextFromPDF } from "@/app/actions/pdf"
 import { menuJsonSchema } from "@/lib/validations"
-import { AI_MENU_PROMPT, countLabel, menuTextToJson, normalizeMenuJson, parseMenuJson, type NormalizedMenu } from "@/lib/menu-import"
+import { AI_MENU_PROMPT, countLabel, menuJsonToText, menuTextToJson, normalizeMenuJson, parseMenuJson, type NormalizedMenu } from "@/lib/menu-import"
 import { readMenuPhotos, unsupportedPhoto } from "@/lib/ocr"
 import { readMenuWithAi } from "@/lib/menu-ai-client"
 import { toast } from "sonner"
@@ -45,6 +45,9 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
     const [bulkMode, setBulkMode] = useState<"text" | "json">("text") // how importText is parsed
     const [importTab, setImportTab] = useState<"ai" | "json">("ai")
     const [validationErrors, setValidationErrors] = useState<any[]>([])
+    // The same menu as text and as JSON, made when switching tabs, so switching back gives the
+    // exact original again. `base` is the one the user had first.
+    const [converted, setConverted] = useState<{ text: string; json: string; base: "text" | "json"; dropped: string[] } | null>(null)
     const fileInputRef = useRef<HTMLInputElement>(null)
     const photoInputRef = useRef<HTMLInputElement>(null)
     const [readingStatus, setReadingStatus] = useState<string | null>(null)
@@ -179,6 +182,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                 return
             }
             setImportText(text)
+            setConverted(null)
             setBulkMode("text")
             setImportTab("ai")
             toast.success("Text pulled from the PDF. Check it, then import.")
@@ -209,6 +213,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
             }
             // Each new batch of photos is added below what's already there
             setImportText((prev) => (prev.trim() && bulkMode === "text" ? `${prev.trim()}\n\n${text}` : text))
+            setConverted(null)
             setBulkMode("text")
             setImportTab("ai")
             const found = menuTextToJson(text)
@@ -253,6 +258,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
             const result = await readMenuWithAi(files, setReadingStatus)
             if (result.ok) {
                 setImportText(result.json)
+                setConverted(null)
                 setBulkMode("json")
                 setImportTab("ai")
                 toast.success("Menu read. Check the dishes, then import.")
@@ -276,6 +282,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                 return
             }
             setImportText(text)
+            setConverted(null)
             setBulkMode("text")
             setImportTab("ai")
             const found = menuTextToJson(text)
@@ -300,6 +307,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
         reader.onload = (event) => {
             if (typeof event.target?.result === "string") {
                 setImportText(event.target.result)
+                setConverted(null)
                 setBulkMode("json")
                 setImportTab("json")
                 setValidationErrors([])
@@ -331,7 +339,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
 
     const handleCopyJson = () => {
         navigator.clipboard.writeText(importText)
-        toast.success("JSON copied to clipboard")
+        toast.success(bulkMode === "json" ? "JSON copied" : "Menu text copied")
     }
 
     const handleImport = async () => {
@@ -339,9 +347,13 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
         setIsImporting(true)
         setValidationErrors([])
 
+        // Text made from JSON and not changed since: import the JSON, which keeps sizes and diet labels
+        const fromJson = bulkMode === "text" && converted?.base === "json" && importText === converted.text
+        const jsonText = fromJson ? converted.json : importText
+
         try {
-            if (bulkMode === "json") {
-                const parsed = parseMenuJson(importText)
+            if (bulkMode === "json" || fromJson) {
+                const parsed = parseMenuJson(jsonText)
                 if (!parsed.ok) {
                     setValidationErrors([{ path: ["json"], message: parsed.error }])
                     toast.error("Couldn’t read the JSON")
@@ -355,8 +367,10 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                 } else if (res.errorType) {
                     toast.error(res.message || "Import failed")
                 } else {
-                    toast.success(jsonCheck?.ok ? `Imported ${jsonCheck.items} dishes` : "Menu imported")
+                    const menu = normalizeMenuJson(parsed.data).menu
+                    toast.success(`Imported ${countLabel(menu.items.length, menu.bundles.length)}`)
                     setImportText("")
+                    setConverted(null)
                     setIsBulkImportOpen(false)
                     router.refresh()
                 }
@@ -373,6 +387,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                 } else {
                     toast.success(`Imported ${countLabel(json.items.length, json.bundles.length)}`)
                     setImportText("")
+                    setConverted(null)
                     setIsBulkImportOpen(false)
                     router.refresh()
                 }
@@ -390,6 +405,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
             const json = await getMenuJson(eventId)
             if (json) {
                 setImportText(JSON.stringify(json, null, 2))
+                setConverted(null)
                 setBulkMode("json")
                 setImportTab("json")
                 toast.success("Loaded saved JSON")
@@ -483,16 +499,46 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
     }, [bulkMode, importText])
     const textCount = textFound.total
 
-    // Opening the JSON tab with menu text in hand turns the text into JSON to edit
+    // The JSON tab shows the menu as JSON, the other tab as text: switching tabs converts it
     const switchImportTab = (tab: "ai" | "json") => {
-        setImportTab(tab)
+        if (tab === importTab) return
+        setValidationErrors([])
+        if (!importText.trim()) {
+            setImportTab(tab)
+            setBulkMode(tab === "json" ? "json" : "text")
+            return
+        }
+
         if (tab === "json" && bulkMode === "text") {
-            if (importText.trim()) {
+            if (converted && importText === converted.text) {
+                setImportText(converted.json)
+            } else {
                 const menu = menuTextToJson(importText)
-                if (menu.items.length + menu.bundles.length > 0) setImportText(JSON.stringify(menu, null, 2))
+                if (menu.items.length + menu.bundles.length === 0) {
+                    toast.error("No dishes found in the text yet, so there’s nothing to turn into JSON.")
+                    return
+                }
+                const json = JSON.stringify(menu, null, 2)
+                setConverted({ text: importText, json, base: "text", dropped: [] })
+                setImportText(json)
             }
             setBulkMode("json")
+        } else if (tab === "ai" && bulkMode === "json") {
+            if (converted && importText === converted.json) {
+                setImportText(converted.text)
+            } else {
+                const parsed = parseMenuJson(importText)
+                if (!parsed.ok) {
+                    toast.error("Fix the JSON first, then switch: it can’t be read yet.")
+                    return
+                }
+                const { text, dropped } = menuJsonToText(normalizeMenuJson(parsed.data).menu)
+                setConverted({ text, json: importText, base: "json", dropped })
+                setImportText(text)
+            }
+            setBulkMode("text")
         }
+        setImportTab(tab)
     }
 
     // After the AI (or a JSON file) fills in the menu, the AI tab shows the dishes instead of raw JSON
@@ -521,6 +567,74 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
         await updateMenuItem(item.id, { isHidden: !item.isHidden })
         router.refresh()
         toast.success(`“${item.name}” ${!item.isHidden ? "hidden from guests" : "visible to guests"}`)
+    }
+
+    // Set menus
+    type BundleRow = MenuTabProps["initialBundles"][number]
+    const [editingBundle, setEditingBundle] = useState<BundleRow | null>(null)
+    const [bundleForm, setBundleForm] = useState({ code: "", name: "", description: "", price: "", courses: "" })
+    const [isSavingBundle, setIsSavingBundle] = useState(false)
+
+    const startEditBundle = (b: BundleRow) => {
+        setEditingBundle(b)
+        setBundleForm({
+            code: b.code,
+            name: b.name,
+            description: b.description ?? "",
+            price: b.price.toFixed(2),
+            courses: b.lines.map((l) => (l.qty > 1 ? `${l.qty}x ${l.label}` : l.label)).join("\n"),
+        })
+    }
+
+    const priceDigits = bundleForm.price.replace(",", ".").replace(/[^\d.]/g, "")
+    const bundlePrice = priceDigits ? Number(priceDigits) : NaN
+    const bundleFormOk = bundleForm.code.trim() !== "" && bundleForm.name.trim() !== "" && Number.isFinite(bundlePrice)
+
+    const saveBundle = async () => {
+        if (!editingBundle || !bundleFormOk) return
+        setIsSavingBundle(true)
+        try {
+            const res = await updateBundle(editingBundle.id, {
+                code: bundleForm.code,
+                name: bundleForm.name,
+                description: bundleForm.description,
+                price: bundlePrice,
+                courses: bundleForm.courses.split("\n"),
+            })
+            if (res.error) {
+                toast.error(res.error)
+                return
+            }
+            toast.success("Set menu updated")
+            setEditingBundle(null)
+            router.refresh()
+        } catch {
+            toast.error("Couldn’t save the set menu")
+        } finally {
+            setIsSavingBundle(false)
+        }
+    }
+
+    const toggleBundle = async (b: BundleRow) => {
+        try {
+            const res = await updateBundle(b.id, { isHidden: !b.isHidden })
+            if (res.error) return void toast.error(res.error)
+            router.refresh()
+            toast.success(`“${b.name}” ${!b.isHidden ? "hidden from guests" : "visible to guests"}`)
+        } catch {
+            toast.error("Couldn’t change the set menu")
+        }
+    }
+
+    const removeBundle = async (b: BundleRow) => {
+        if (!confirm(`Delete the set menu “${b.name}”? Orders already placed stay.`)) return
+        try {
+            await deleteBundle(b.id)
+            router.refresh()
+            toast.success("Set menu deleted")
+        } catch {
+            toast.error("Couldn’t delete the set menu")
+        }
     }
 
     const openNewItem = () => {
@@ -608,7 +722,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                         ))}
                     </nav>
 
-                    {items.length > 0 && (
+                    {items.length + initialBundles.length > 0 && (
                         <Dialog onOpenChange={(open) => { if (!open) setDeletePass("") }}>
                             <DialogTrigger asChild>
                                 <button type="button" className="mt-6 hidden px-2 text-xs font-medium text-muted-foreground hover:text-danger lg:block">
@@ -656,14 +770,27 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                                     <div key={b.id} className={cn(rowGrid, "border-t border-hair py-3.5 text-sm")}>
                                         <span className="text-label">{b.code}</span>
                                         <div className="min-w-0">
-                                            <div className="font-medium">{b.name}</div>
+                                            <div className={cn("font-medium", b.isHidden && "text-quiet")}>{b.name}</div>
                                             {b.description && <p className="mt-0.5 text-[13px] text-muted-foreground">{b.description}</p>}
                                             {b.lines.length > 0 && <p className="mt-0.5 text-[13px] text-muted-foreground">{courseText(b)}</p>}
                                         </div>
                                         <div className="flex flex-wrap gap-1"><DietTag>Set menu</DietTag></div>
                                         <span className="text-right font-medium">{`${b.price.toFixed(2)} €`}</span>
-                                        <span />
-                                        <span />
+                                        <div className="flex justify-center">
+                                            <Switch
+                                                checked={!b.isHidden}
+                                                onCheckedChange={() => toggleBundle(b)}
+                                                aria-label={`Show ${b.name} to guests`}
+                                            />
+                                        </div>
+                                        <div className="flex justify-end gap-0.5">
+                                            <Button variant="ghost" size="icon" className={iconBtn} onClick={() => startEditBundle(b)} aria-label={`Edit ${b.name}`}>
+                                                <Pencil className="size-4" strokeWidth={1.6} />
+                                            </Button>
+                                            <Button variant="ghost" size="icon" className={cn(iconBtn, "hover:bg-[#fbf1ef] hover:text-danger")} onClick={() => removeBundle(b)} aria-label={`Delete ${b.name}`}>
+                                                <Trash2 className="size-4" strokeWidth={1.6} />
+                                            </Button>
+                                        </div>
                                     </div>
                                 ))}
                             </section>
@@ -798,7 +925,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                                     <Button variant="ghost" size="sm" onClick={handleCopyJson}>
                                         <Copy strokeWidth={1.6} /> Copy
                                     </Button>
-                                    <Button variant="ghost" size="sm" onClick={() => setImportText("")}>
+                                    <Button variant="ghost" size="sm" onClick={() => { setImportText(""); setConverted(null) }}>
                                         <X strokeWidth={1.6} /> Clear
                                     </Button>
                                 </div>
@@ -878,8 +1005,9 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                             jsonCheck.ok ? (
                                 <div className="rounded-2xl bg-ok-bg px-5 py-3.5 text-sm text-ok" role="status">
                                     <p className="font-medium">
-                                        Ready: {jsonCheck.items} {jsonCheck.items === 1 ? "dish" : "dishes"} in {jsonCheck.categories} {jsonCheck.categories === 1 ? "category" : "categories"}
-                                        {jsonCheck.bundles > 0 && `, ${jsonCheck.bundles} set ${jsonCheck.bundles === 1 ? "menu" : "menus"}`}
+                                        {jsonCheck.items === 0
+                                            ? `Ready: ${countLabel(0, jsonCheck.bundles)}`
+                                            : `Ready: ${countLabel(jsonCheck.items, 0)} in ${jsonCheck.categories} ${jsonCheck.categories === 1 ? "category" : "categories"}${jsonCheck.bundles > 0 ? `, ${countLabel(0, jsonCheck.bundles)}` : ""}`}
                                     </p>
                                     {jsonCheck.repaired && <p className="mt-0.5">Tidied up the AI’s formatting so it can be read.</p>}
                                     {jsonCheck.warnings.length > 0 && (
@@ -912,6 +1040,13 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                                     : "No dishes found yet. Each dish needs a code, a name and a price on one line."}
                             </p>
                         )}
+                        {bulkMode === "text" && converted?.base === "json" && converted.dropped.length > 0 && (
+                            <p className="text-[13px] text-muted-foreground">
+                                {importText === converted.text
+                                    ? `The text doesn’t show ${listJoin(converted.dropped)}, but they’re kept: importing now uses the JSON.`
+                                    : `Your edits are imported from the text, which has no ${listJoin(converted.dropped)}. To keep them, make the changes in the JSON tab.`}
+                            </p>
+                        )}
 
                         {validationErrors.length > 0 && (
                             <div className="rounded-2xl border border-danger-line px-5 py-4" role="alert">
@@ -942,7 +1077,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                                 : isImporting
                                 ? "Importing…"
                                 : bulkMode === "json"
-                                    ? jsonCheck?.ok ? `Replace menu with ${jsonCheck.items} dishes` : "Replace menu"
+                                    ? jsonCheck?.ok ? `Replace menu with ${countLabel(jsonCheck.items, jsonCheck.bundles)}` : "Replace menu"
                                     : textCount > 0 ? `Replace menu with ${textFound.label}` : "Replace menu"}
                         </Button>
                     </DialogFooter>
@@ -1050,6 +1185,53 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                 </DialogContent>
             </Dialog>
 
+            {/* Edit set menu */}
+            <Dialog open={editingBundle !== null} onOpenChange={(open) => { if (!open) setEditingBundle(null) }}>
+                <DialogContent className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[560px]">
+                    <DialogHeader className="px-8 pt-7 pb-2 text-left">
+                        <DialogTitle className="text-2xl">Edit set menu</DialogTitle>
+                        <DialogDescription>Guests order it as one item at this price.</DialogDescription>
+                    </DialogHeader>
+                    <div className="flex flex-col gap-5 overflow-y-auto px-8 py-5">
+                        <div className="grid grid-cols-[120px_minmax(0,1fr)] gap-4">
+                            <div className="flex flex-col gap-2">
+                                <Label htmlFor="bundle-code">Code</Label>
+                                <Input id="bundle-code" value={bundleForm.code} onChange={(e) => setBundleForm({ ...bundleForm, code: e.target.value })} placeholder="M1" />
+                            </div>
+                            <div className="flex flex-col gap-2">
+                                <Label htmlFor="bundle-name">Name</Label>
+                                <Input id="bundle-name" value={bundleForm.name} onChange={(e) => setBundleForm({ ...bundleForm, name: e.target.value })} placeholder="Ganesha Menu I" />
+                            </div>
+                        </div>
+                        <div className="flex flex-col gap-2">
+                            <Label htmlFor="bundle-desc">Description <span className="font-normal text-label">· optional</span></Label>
+                            <Input id="bundle-desc" value={bundleForm.description} onChange={(e) => setBundleForm({ ...bundleForm, description: e.target.value })} placeholder="Für 2 Personen" />
+                        </div>
+                        <div className="flex flex-col gap-2">
+                            <Label htmlFor="bundle-courses">Courses</Label>
+                            <Textarea
+                                id="bundle-courses"
+                                rows={8}
+                                value={bundleForm.courses}
+                                onChange={(e) => setBundleForm({ ...bundleForm, courses: e.target.value })}
+                                placeholder={"One course per line, e.g.\nPapadam\n2x Garlic Naan\nMango Eis oder Kulfi"}
+                            />
+                            <p className="text-[13px] text-muted-foreground">One per line. Write “2x Naan” for two of something.</p>
+                        </div>
+                        <div className="flex flex-col gap-2">
+                            <Label htmlFor="bundle-price">Price (€)</Label>
+                            <Input id="bundle-price" inputMode="decimal" className="max-w-[160px]" value={bundleForm.price} onChange={(e) => setBundleForm({ ...bundleForm, price: e.target.value })} placeholder="59.90" />
+                        </div>
+                    </div>
+                    <DialogFooter className="border-t border-[#eeeeec] px-8 py-5">
+                        <Button variant="ghost" onClick={() => setEditingBundle(null)}>Cancel</Button>
+                        <Button onClick={saveBundle} disabled={!bundleFormOk || isSavingBundle}>
+                            {isSavingBundle ? "Saving…" : "Save changes"}
+                        </Button>
+                    </DialogFooter>
+                </DialogContent>
+            </Dialog>
+
             <CategoryManager
                 eventId={eventId}
                 categories={allCategories}
@@ -1070,6 +1252,11 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
             )}
         </div>
     )
+}
+
+/** ["sizes", "diet labels", "photos"] → "sizes, diet labels and photos" */
+function listJoin(words: string[]) {
+    return words.length <= 1 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`
 }
 
 function CategoryLink({ label, count, active, hidden, onClick }: { label: string; count: number; active: boolean; hidden?: boolean; onClick: () => void }) {

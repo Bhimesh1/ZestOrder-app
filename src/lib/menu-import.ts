@@ -356,6 +356,12 @@ function courseName(line: string) {
     return line.slice(0, cut).replace(STRAY_MARKS, "").replace(/[\s,.;:\-–]+$/, "").trim()
 }
 
+// Markers written by menuJsonToText, so its text reads back the same:
+// "Set menu: Family Feast", "Starters:", "– Tender chicken in a creamy sauce"
+const SET_MARKER = /^(?:set\s*men[uü]|men[uü])\s*:\s*(.+)$/i
+const CATEGORY_LINE = /^([^\d].{0,58}?)\s*:$/
+const DESCRIPTION_LINE = /^[–—-]\s+(.+)$/
+
 const isAllCapsHeading = (line: string) =>
     line.length <= 40 && line.split(/\s+/).length <= 4 && /\p{L}{3}/u.test(line) && line === line.toUpperCase()
 
@@ -370,16 +376,19 @@ const isAllCapsHeading = (line: string) =>
 export function menuTextToJson(text: string) {
     let category = "General"
     const rows: AnyObj[] = []
-    const bundles: { name: string; price: string; description: string | null; lines: string[] }[] = []
+    const bundles: { name: string; price: string; description: string | null; lines: string[]; marked?: boolean }[] = []
     let lastRow: AnyObj | null = null
     let bundle: (typeof bundles)[number] | null = null
     let heading: string | null = null // a set menu heading waiting for its price line
+    let marked = false // the heading came from a "Set menu:" line, so its price line can say anything
     let afterBlank = true
     // Photo text separates courses with blank lines; there, a line straight under a course is its description
     const spaced = /\n[ \t]*\n/.test(text)
 
     const closeBundle = () => {
-        if (bundle && (bundle.lines.length > 0 || bundle.price)) bundles.push(bundle)
+        if (bundle && (bundle.lines.length > 0 || bundle.price)) {
+            bundles.push({ name: bundle.name, price: bundle.price, description: bundle.description, lines: bundle.lines })
+        }
         bundle = null
     }
 
@@ -407,6 +416,31 @@ export function menuTextToJson(text: string) {
             return
         }
 
+        // "– Tender chicken in a creamy sauce" under a dish
+        const described = line.match(DESCRIPTION_LINE)
+        if (described && lastRow && !bundle) {
+            lastRow.description = lastRow.description ? `${lastRow.description} ${described[1]}` : described[1]
+            return
+        }
+        // "Set menu: Family Feast"
+        const setMarker = line.match(SET_MARKER)
+        if (setMarker && !PRICE_AT_END.test(line)) {
+            closeBundle()
+            heading = setMarker[1].trim()
+            marked = true
+            lastRow = null
+            return
+        }
+        // "Starters:"
+        const categoryLine = line.match(CATEGORY_LINE)
+        if (categoryLine && !PRICE_AT_END.test(line)) {
+            closeBundle()
+            heading = null
+            category = categoryLine[1].trim()
+            lastRow = null
+            return
+        }
+
         const priced = line.match(PRICE_AT_END)
         const before = priced ? priced[1].trim() : ""
 
@@ -421,22 +455,24 @@ export function menuTextToJson(text: string) {
             const persons = before.match(FOR_PERSONS)
             const coded = before.match(CODE_AT_START)
             // "Für 2 Personen 59,90" under a heading, or "Ganesha Menü I 59,90" on one line
-            if (persons || (heading && !coded && before.split(/\s+/).length <= 4) || (!coded && SET_HEADING.test(before))) {
+            if (persons || (heading && !coded && (marked || before.split(/\s+/).length <= 4)) || (!coded && SET_HEADING.test(before))) {
                 closeBundle()
                 const name = heading ?? (persons ? "Set menu" : setMenuName(before))
                 bundle = {
                     name,
                     price: priced[2],
-                    description: persons ? `Für ${persons[2]} Personen` : null,
+                    description: persons ? `Für ${persons[2]} Personen` : marked ? before || null : null,
                     lines: [],
+                    marked,
                 }
                 heading = null
+                marked = false
                 lastRow = null
                 return
             }
 
             closeBundle()
-            if (heading) { category = heading; heading = null }
+            if (heading) { category = heading; heading = null; marked = false }
             const name = cleanDishName(coded ? coded[2] : before)
             if (name.replace(/[^\p{L}]/gu, "").length >= 2) {
                 lastRow = { code: coded ? coded[1] : "", name, price: priced[2], category }
@@ -445,7 +481,7 @@ export function menuTextToJson(text: string) {
             return
         }
 
-        if (heading) { category = heading; heading = null }
+        if (heading) { category = heading; heading = null; marked = false }
 
         if (bundle) {
             // "oder Kaffee oder Schnaps": the rest of the previous choice
@@ -460,6 +496,11 @@ export function menuTextToJson(text: string) {
                 return
             }
             // A description carrying on from the line above
+            if (bundle.marked) {
+                // Text written by menuJsonToText: every line is a course, as it is
+                bundle.lines.push(line)
+                return
+            }
             if (/^[\p{Ll}(‚,„-]/u.test(line) || (spaced && !wasAfterBlank && bundle.lines.length > 0)) return
             const course = courseName(line)
             if (course.replace(/[^\p{L}]/gu, "").length >= 2) bundle.lines.push(course)
@@ -478,6 +519,44 @@ export function menuTextToJson(text: string) {
     })
     closeBundle()
     return { items: rows, bundles }
+}
+
+const textPrice = (n: number) => n.toFixed(2).replace(".", ",")
+
+/**
+ * The other way round: menu JSON as menu text that menuTextToJson reads back into the same dishes
+ * and set menus. Text has no room for sizes, diet labels, subcategories or photos;
+ * `dropped` lists what was left out.
+ */
+export function menuJsonToText(menu: NormalizedMenu): { text: string; dropped: string[] } {
+    const out: string[] = []
+    const dropped = new Set<string>()
+    const known = new Set(menu.categories.map((c) => c.id))
+    const groups = [
+        ...menu.categories.map((c) => ({ name: c.name, items: menu.items.filter((i) => i.categoryId === c.id) })),
+        { name: "Other", items: menu.items.filter((i) => !known.has(i.categoryId)) },
+    ].filter((g) => g.items.length > 0)
+
+    for (const g of groups) {
+        if (out.length > 0) out.push("")
+        out.push(`${g.name.replace(/:+\s*$/, "")}:`)
+        for (const item of g.items) {
+            if (item.price === null) dropped.add("dishes without a price")
+            if (item.options.length > 0) dropped.add("sizes")
+            if (item.diet.veg || item.diet.vegan) dropped.add("diet labels")
+            if (item.subCategory) dropped.add("subcategories")
+            if (item.images.length > 0) dropped.add("photos")
+            out.push(`${item.code}. ${item.name}${item.price === null ? "" : ` ${textPrice(item.price)}`}`)
+            if (item.description) out.push(`– ${item.description.replace(/\s+/g, " ").trim()}`)
+        }
+    }
+    for (const b of menu.bundles) {
+        if (out.length > 0) out.push("")
+        out.push(`Set menu: ${b.name}`)
+        out.push(`${b.description ? `${b.description.replace(/\s+/g, " ").trim()} ` : ""}${textPrice(b.price)}`)
+        out.push(...b.lines)
+    }
+    return { text: out.join("\n"), dropped: [...dropped] }
 }
 
 /** "3 dishes", "2 set menus", "5 dishes and 1 set menu" */

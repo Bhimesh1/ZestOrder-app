@@ -24,6 +24,7 @@ export default async function GuestEventPage({ params }: { params: Promise<{ slu
                 }
             },
             bundles: {
+                where: { isHidden: false },
                 include: {
                     lines: true
                 }

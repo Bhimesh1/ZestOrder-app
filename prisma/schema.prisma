@@ -111,6 +111,7 @@ model Bundle {
   name        String
   description String?
   price       Float
+  isHidden    Boolean      @default(false)
   event       Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
   lines       BundleLine[]
   orderItems  OrderItem[]
