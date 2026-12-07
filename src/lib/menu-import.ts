@@ -313,38 +313,197 @@ function cleanDishName(raw: string) {
     return kept.join(" ").replace(/[\s.,:;\-–—]+$/, "")
 }
 
+// Allergen footnotes printed after a dish name ("Papadam¹", "Garlic Naan¹·⁶·⁹") come out of OCR as
+// stray punctuation: "Papadam’", "Naan'+*", "Mix»". Where they appear, the dish name ends.
+const MARKS = "’'‘\"”“*»«°+^~¹²³⁴⁵⁶⁷⁸⁹⁰®"
+const NAME_THEN_MARK = new RegExp(`^(.*?\\p{L})[${MARKS}]+(?=\\s|$)`, "u")
+const STRAY_MARKS = new RegExp(`[${MARKS}]+`, "gu")
+// "GANESHA MENÜ I", "Set Menu 2", "Lunch Combo", "Thali Special"
+const SET_HEADING = /(?<!\p{L})(men[uüù]e?|set|combo|thali|deal|angebot)(?!\p{L})/iu
+// "Für 2 Personen 59,90" (OCR often reads "Für" as "Fiir")
+const FOR_PERSONS = /(?<!\p{L})(f[uüi]+r|for|ab)\s+(\d+)\s*(pers\.?|personen|person|people|pax)(?!\p{L})/iu
+// Words that start a description: "Dal Soup Linsensuppe nach Südindischer Art"
+const CONNECTORS = new Set(["mit", "aus", "in", "im", "nach", "und", "vom", "von", "auf", "with", "and", "on", "served", "of", "from"])
+const ROMAN_OR_NUMBER = /^(I{1,3}|IV|VI{0,3}|IX|X|\||l|\d{1,2})$/
+
+/** "GANESHA MENU | EA" → "Ganesha Menu I" */
+function setMenuName(line: string) {
+    const words = line.replace(STRAY_MARKS, "").split(/\s+/).filter(Boolean)
+    const at = words.findIndex((w) => SET_HEADING.test(w))
+    let kept = at >= 0 ? words.slice(0, at + 1) : words.slice(0, 4)
+    const next = at >= 0 ? words[at + 1] : undefined
+    if (next && ROMAN_OR_NUMBER.test(next)) kept.push(next === "|" || next === "l" ? "I" : next)
+    kept = kept.filter((w) => /\p{L}|\d/u.test(w))
+    return kept
+        .map((w) => (/^[\p{Lu}]{2,}$/u.test(w) && !/^(I{1,3}|IV|VI{0,3}|IX|X)$/.test(w) ? w[0] + w.slice(1).toLowerCase() : w))
+        .join(" ")
+}
+
+/** The dish name from a set menu line, without its description: "Dal Curry* Kichererbsen mit …" → "Dal Curry" */
+function courseName(line: string) {
+    // "Mango Eis’ oder Kulfi‘ oder Firni (Reispudding)": a choice, keep all of it
+    if (/\s(oder|or)\s/i.test(line)) return line.replace(STRAY_MARKS, "").replace(/\s+/g, " ").trim()
+
+    const words = line.split(/\s+/)
+    let cut = line.length
+    const marked = line.match(NAME_THEN_MARK)
+    if (marked) cut = marked[1].length
+    const c = words.findIndex((w, i) => i >= 2 && CONNECTORS.has(w.toLowerCase()))
+    // "Chicken Soup Hühnersuppe mit Sahne": the word before "mit" starts the description.
+    // With only two words before it, cut only when a description follows ("Aperitif Sekt mit Mango
+    // Fruchtsaftgetränk"), not for a short course like "Butter Chicken mit Reis".
+    if (c >= 3 || (c === 2 && words.length >= 5)) cut = Math.min(cut, words.slice(0, c - 1).join(" ").length)
+    return line.slice(0, cut).replace(STRAY_MARKS, "").replace(/[\s,.;:\-–]+$/, "").trim()
+}
+
+// Markers written by menuJsonToText, so its text reads back the same:
+// "Set menu: Family Feast", "Starters:", "– Tender chicken in a creamy sauce"
+const SET_MARKER = /^(?:set\s*men[uü]|men[uü])\s*:\s*(.+)$/i
+const CATEGORY_LINE = /^([^\d].{0,58}?)\s*:$/
+const DESCRIPTION_LINE = /^[–—-]\s+(.+)$/
+
+const isAllCapsHeading = (line: string) =>
+    line.length <= 40 && line.split(/\s+/).length <= 4 && /\p{L}{3}/u.test(line) && line === line.toUpperCase()
+
 /**
  * Turn pasted, PDF-extracted or photo (OCR) text into menu JSON.
  * Accepts "Code<Tab>Name<Tab>Price<Tab>Category" lines, or free lines like
- * "101. Butter Chicken 14,50 €". A short line without a price starts a category;
- * a longer one right under a dish becomes that dish's description.
+ * "101. Butter Chicken 14,50 €" (the number is optional). A short line without a price
+ * starts a category; a longer one right under a dish becomes that dish's description.
+ * A set menu, a heading such as "Ganesha Menü I" followed by "Für 2 Personen 59,90" and
+ * then its courses, becomes a bundle.
  */
 export function menuTextToJson(text: string) {
     let category = "General"
     const rows: AnyObj[] = []
+    const bundles: { name: string; price: string; description: string | null; lines: string[]; marked?: boolean }[] = []
     let lastRow: AnyObj | null = null
+    let bundle: (typeof bundles)[number] | null = null
+    let heading: string | null = null // a set menu heading waiting for its price line
+    let marked = false // the heading came from a "Set menu:" line, so its price line can say anything
+    let afterBlank = true
+    // Photo text separates courses with blank lines; there, a line straight under a course is its description
+    const spaced = /\n[ \t]*\n/.test(text)
+
+    const closeBundle = () => {
+        if (bundle && (bundle.lines.length > 0 || bundle.price)) {
+            bundles.push({ name: bundle.name, price: bundle.price, description: bundle.description, lines: bundle.lines })
+        }
+        bundle = null
+    }
 
     text.split(/\r?\n/).forEach((rawLine) => {
         const line = rawLine.trim()
         if (!line) {
             lastRow = null // a blank line ends a dish's description
+            afterBlank = true
             return
         }
+        const wasAfterBlank = afterBlank
+        afterBlank = false
+
         const parts = line.split("\t").map((p) => p.trim())
+        if (parts.length >= 2 && bundle) {
+            // "Papadam<Tab>Knuspriges Linsenmehlbrot" in a set menu: the first column is the course
+            const course = courseName(parts[0])
+            if (course) bundle.lines.push(course)
+            return
+        }
         if (parts.length >= 2) {
+            closeBundle()
             lastRow = { code: parts[0], name: parts[1], price: parts[2] ?? null, category: parts[3] || category }
             rows.push(lastRow)
             return
         }
 
+        // "– Tender chicken in a creamy sauce" under a dish
+        const described = line.match(DESCRIPTION_LINE)
+        if (described && lastRow && !bundle) {
+            lastRow.description = lastRow.description ? `${lastRow.description} ${described[1]}` : described[1]
+            return
+        }
+        // "Set menu: Family Feast"
+        const setMarker = line.match(SET_MARKER)
+        if (setMarker && !PRICE_AT_END.test(line)) {
+            closeBundle()
+            heading = setMarker[1].trim()
+            marked = true
+            lastRow = null
+            return
+        }
+        // "Starters:"
+        const categoryLine = line.match(CATEGORY_LINE)
+        if (categoryLine && !PRICE_AT_END.test(line)) {
+            closeBundle()
+            heading = null
+            category = categoryLine[1].trim()
+            lastRow = null
+            return
+        }
+
         const priced = line.match(PRICE_AT_END)
-        const coded = priced ? priced[1].match(CODE_AT_START) : null
-        if (priced && coded) {
-            const name = cleanDishName(coded[2])
-            if (name) {
-                lastRow = { code: coded[1], name, price: priced[2], category }
+        const before = priced ? priced[1].trim() : ""
+
+        // A set menu heading without a price: remember it until its price line comes
+        if (!priced && SET_HEADING.test(line) && line.split(/\s+/).length <= 6 && !CODE_AT_START.test(line)) {
+            closeBundle()
+            heading = setMenuName(line)
+            return
+        }
+
+        if (priced) {
+            const persons = before.match(FOR_PERSONS)
+            const coded = before.match(CODE_AT_START)
+            // "Für 2 Personen 59,90" under a heading, or "Ganesha Menü I 59,90" on one line
+            if (persons || (heading && !coded && (marked || before.split(/\s+/).length <= 4)) || (!coded && SET_HEADING.test(before))) {
+                closeBundle()
+                const name = heading ?? (persons ? "Set menu" : setMenuName(before))
+                bundle = {
+                    name,
+                    price: priced[2],
+                    description: persons ? `Für ${persons[2]} Personen` : marked ? before || null : null,
+                    lines: [],
+                    marked,
+                }
+                heading = null
+                marked = false
+                lastRow = null
+                return
+            }
+
+            closeBundle()
+            if (heading) { category = heading; heading = null; marked = false }
+            const name = cleanDishName(coded ? coded[2] : before)
+            if (name.replace(/[^\p{L}]/gu, "").length >= 2) {
+                lastRow = { code: coded ? coded[1] : "", name, price: priced[2], category }
                 rows.push(lastRow)
             }
+            return
+        }
+
+        if (heading) { category = heading; heading = null; marked = false }
+
+        if (bundle) {
+            // "oder Kaffee oder Schnaps": the rest of the previous choice
+            if (/^(oder|or)\s/.test(line) && bundle.lines.length > 0) {
+                bundle.lines[bundle.lines.length - 1] += " " + line.replace(STRAY_MARKS, "").trim()
+                return
+            }
+            // A new section in capitals ends the set menu
+            if (isAllCapsHeading(line) && bundle.lines.length > 0) {
+                closeBundle()
+                category = line.replace(/[:\s]+$/, "")
+                return
+            }
+            // A description carrying on from the line above
+            if (bundle.marked) {
+                // Text written by menuJsonToText: every line is a course, as it is
+                bundle.lines.push(line)
+                return
+            }
+            if (/^[\p{Ll}(‚,„-]/u.test(line) || (spaced && !wasAfterBlank && bundle.lines.length > 0)) return
+            const course = courseName(line)
+            if (course.replace(/[^\p{L}]/gu, "").length >= 2) bundle.lines.push(course)
             return
         }
 
@@ -358,5 +517,53 @@ export function menuTextToJson(text: string) {
             lastRow.description = lastRow.description ? `${lastRow.description} ${line}` : line
         }
     })
-    return { items: rows }
+    closeBundle()
+    return { items: rows, bundles }
+}
+
+const textPrice = (n: number) => n.toFixed(2).replace(".", ",")
+
+/**
+ * The other way round: menu JSON as menu text that menuTextToJson reads back into the same dishes
+ * and set menus. Text has no room for sizes, diet labels, subcategories or photos;
+ * `dropped` lists what was left out.
+ */
+export function menuJsonToText(menu: NormalizedMenu): { text: string; dropped: string[] } {
+    const out: string[] = []
+    const dropped = new Set<string>()
+    const known = new Set(menu.categories.map((c) => c.id))
+    const groups = [
+        ...menu.categories.map((c) => ({ name: c.name, items: menu.items.filter((i) => i.categoryId === c.id) })),
+        { name: "Other", items: menu.items.filter((i) => !known.has(i.categoryId)) },
+    ].filter((g) => g.items.length > 0)
+
+    for (const g of groups) {
+        if (out.length > 0) out.push("")
+        out.push(`${g.name.replace(/:+\s*$/, "")}:`)
+        for (const item of g.items) {
+            if (item.price === null) dropped.add("dishes without a price")
+            if (item.options.length > 0) dropped.add("sizes")
+            if (item.diet.veg || item.diet.vegan) dropped.add("diet labels")
+            if (item.subCategory) dropped.add("subcategories")
+            if (item.images.length > 0) dropped.add("photos")
+            out.push(`${item.code}. ${item.name}${item.price === null ? "" : ` ${textPrice(item.price)}`}`)
+            if (item.description) out.push(`– ${item.description.replace(/\s+/g, " ").trim()}`)
+        }
+    }
+    for (const b of menu.bundles) {
+        if (out.length > 0) out.push("")
+        out.push(`Set menu: ${b.name}`)
+        out.push(`${b.description ? `${b.description.replace(/\s+/g, " ").trim()} ` : ""}${textPrice(b.price)}`)
+        out.push(...b.lines)
+    }
+    return { text: out.join("\n"), dropped: [...dropped] }
+}
+
+/** "3 dishes", "2 set menus", "5 dishes and 1 set menu" */
+export function countLabel(dishes: number, setMenus: number) {
+    const d = `${dishes} ${dishes === 1 ? "dish" : "dishes"}`
+    const s = `${setMenus} ${setMenus === 1 ? "set menu" : "set menus"}`
+    if (setMenus === 0) return d
+    if (dishes === 0) return s
+    return `${d} and ${s}`
 }

@@ -111,58 +111,75 @@ export async function POST(req: Request) {
     let lastError: unknown = null
     let strictSchema = true
 
-    for (let i = 0; i < MODELS.length; i++) {
-        const model = MODELS[i]
-        try {
-            const response = await ai.models.generateContent({
-                model,
-                contents: [{ role: "user", parts }],
-                config: {
-                    responseMimeType: "application/json",
-                    // The prompt spells out the shape too, so plain JSON mode still works if the schema is refused
-                    ...(strictSchema ? { responseJsonSchema: MENU_JSON_SCHEMA } : { systemInstruction: AI_MENU_PROMPT }),
-                    maxOutputTokens: 65536,
-                    abortSignal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
-                },
-            })
+    // Each failure, to decide whether one more round is worth it
+    const failures: unknown[] = []
+    const busy = (e: unknown) => e instanceof ApiError && (e.status === 503 || e.status === 500)
 
-            const finish = response.candidates?.[0]?.finishReason
-            if (finish === FinishReason.MAX_TOKENS) {
-                return fail("This menu is too long to read in one go. Upload it in parts (a few pages at a time).", 422)
-            }
-            const text = response.text
-            if (!text) {
-                const blocked = finish && finish !== FinishReason.STOP
-                return fail(blocked ? "The AI declined to read these files." : "The AI sent back an empty answer. Try again.", 422)
-            }
+    for (let round = 0; round < 2; round++) {
+        if (round === 1) {
+            // Every model answered "high demand". Those spikes often pass within seconds, so try
+            // the two fastest models once more. Not after timeouts: those already took long.
+            if (failures.length === 0 || !failures.every(busy)) break
+            console.warn("menu-ai: every model is busy, trying again in 3s")
+            await new Promise((resolve) => setTimeout(resolve, 3000))
+        }
+        const models = round === 0 ? MODELS : MODELS.slice(0, 2)
 
-            let json: unknown
+        for (let i = 0; i < models.length; i++) {
+            const model = models[i]
             try {
-                json = JSON.parse(text)
-            } catch {
-                lastError = new Error(`${model} returned invalid JSON`)
-                continue
+                const response = await ai.models.generateContent({
+                    model,
+                    contents: [{ role: "user", parts }],
+                    config: {
+                        responseMimeType: "application/json",
+                        // The prompt spells out the shape too, so plain JSON mode still works if the schema is refused
+                        ...(strictSchema ? { responseJsonSchema: MENU_JSON_SCHEMA } : { systemInstruction: AI_MENU_PROMPT }),
+                        maxOutputTokens: 65536,
+                        abortSignal: AbortSignal.timeout(MODEL_TIMEOUT_MS),
+                    },
+                })
+
+                const finish = response.candidates?.[0]?.finishReason
+                if (finish === FinishReason.MAX_TOKENS) {
+                    return fail("This menu is too long to read in one go. Upload it in parts (a few pages at a time).", 422)
+                }
+                const text = response.text
+                if (!text) {
+                    const blocked = finish && finish !== FinishReason.STOP
+                    return fail(blocked ? "The AI declined to read these files." : "The AI sent back an empty answer. Try again.", 422)
+                }
+
+                let json: unknown
+                try {
+                    json = JSON.parse(text)
+                } catch {
+                    lastError = new Error(`${model} returned invalid JSON`)
+                    failures.push(lastError)
+                    continue
+                }
+                const parsed = AiMenu.safeParse(json)
+                // Even if a field is off, send it on: the import dialog's check repairs and explains it.
+                return Response.json({ menu: parsed.success ? parsed.data : json, model, usage: response.usageMetadata })
+            } catch (err) {
+                lastError = err
+                failures.push(err)
+                // Too slow (free-tier queue): move on to the next model
+                if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError" || /aborted/i.test(err.message))) {
+                    console.warn(`menu-ai: ${model} took over ${MODEL_TIMEOUT_MS / 1000}s, trying the next model`)
+                    continue
+                }
+                // A 400 about the schema: retry the same model in plain JSON mode
+                if (err instanceof ApiError && err.status === 400 && strictSchema && /schema/i.test(err.message)) {
+                    console.warn("menu-ai: schema refused, retrying without it:", err.message)
+                    strictSchema = false
+                    i--
+                    continue
+                }
+                // 429 = this model's free quota is used up, 503/500 = overloaded, 404 = model retired: try the next one
+                if (err instanceof ApiError && [404, 429, 500, 503].includes(err.status)) continue
+                break
             }
-            const parsed = AiMenu.safeParse(json)
-            // Even if a field is off, send it on: the import dialog's check repairs and explains it.
-            return Response.json({ menu: parsed.success ? parsed.data : json, model, usage: response.usageMetadata })
-        } catch (err) {
-            lastError = err
-            // Too slow (free-tier queue): move on to the next model
-            if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError" || /aborted/i.test(err.message))) {
-                console.warn(`menu-ai: ${model} took over ${MODEL_TIMEOUT_MS / 1000}s, trying the next model`)
-                continue
-            }
-            // A 400 about the schema: retry the same model in plain JSON mode
-            if (err instanceof ApiError && err.status === 400 && strictSchema && /schema/i.test(err.message)) {
-                console.warn("menu-ai: schema refused, retrying without it:", err.message)
-                strictSchema = false
-                i--
-                continue
-            }
-            // 429 = this model's free quota is used up, 503/500 = overloaded, 404 = model retired: try the next one
-            if (err instanceof ApiError && [404, 429, 500, 503].includes(err.status)) continue
-            break
         }
     }
 

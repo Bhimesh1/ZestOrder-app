@@ -1,5 +1,8 @@
 "use server"
 
+// Load first: sets up DOMMatrix, ImageData and Path2D (from @napi-rs/canvas), which pdf.js
+// needs on the server. Without it, reading a PDF fails with "DOMMatrix is not defined".
+import { CanvasFactory } from "pdf-parse/worker"
 import { PDFParse } from "pdf-parse"
 import { auth } from "@/auth"
 
@@ -13,7 +16,7 @@ export async function extractTextFromPDF(formData: FormData) {
     const bytes = await file.arrayBuffer()
     const buffer = Buffer.from(bytes)
 
-    const parser = new PDFParse({ data: buffer })
+    const parser = new PDFParse({ data: buffer, CanvasFactory })
     try {
         const result = await parser.getText()
         console.log(`Successfully extracted ${result.total} pages from PDF`)

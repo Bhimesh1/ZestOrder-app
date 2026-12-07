@@ -317,6 +317,74 @@ export async function deleteMenuItem(id: string) {
     revalidatePath(`/admin/e/[slug]`, "page")
 }
 
+/** A set menu of an event the signed-in user owns, or an error. */
+async function ownBundle(id: string) {
+    const session = await auth()
+    if (!session?.user?.id) throw new Error("Unauthorized")
+    const bundle = await prisma.bundle.findUnique({
+        where: { id },
+        select: { id: true, eventId: true, event: { select: { userId: true, slug: true } } },
+    })
+    if (!bundle || bundle.event.userId !== session.user.id) throw new Error("Unauthorized")
+    return bundle
+}
+
+/** "2x Naan" → { label: "Naan", qty: 2 } */
+function parseCourse(line: string) {
+    const match = line.trim().match(/^(\d+)\s*[x×]\s+(.+)$/i)
+    return match ? { label: match[2].trim(), qty: Math.max(1, parseInt(match[1])) } : { label: line.trim(), qty: 1 }
+}
+
+export async function updateBundle(
+    id: string,
+    data: { code?: string; name?: string; description?: string | null; price?: number; isHidden?: boolean; courses?: string[] }
+) {
+    const bundle = await ownBundle(id)
+
+    const code = data.code?.trim()
+    const name = data.name?.trim()
+    if (code === "" || name === "") return { error: "A set menu needs a code and a name." }
+    if (data.price !== undefined && (!Number.isFinite(data.price) || data.price < 0)) return { error: "The price isn’t a number." }
+    if (code) {
+        const taken = await prisma.bundle.findFirst({ where: { eventId: bundle.eventId, code, NOT: { id } }, select: { id: true } })
+        if (taken) return { error: `Another set menu already uses the code ${code}.` }
+    }
+
+    await prisma.$transaction(async (tx) => {
+        await tx.bundle.update({
+            where: { id },
+            data: {
+                code,
+                name,
+                description: data.description === undefined ? undefined : data.description?.trim() || null,
+                price: data.price,
+                isHidden: data.isHidden,
+            },
+        })
+        if (data.courses) {
+            await tx.bundleLine.deleteMany({ where: { bundleId: id } })
+            const lines = data.courses.map((c) => c.trim()).filter(Boolean).map(parseCourse)
+            if (lines.length > 0) await tx.bundleLine.createMany({ data: lines.map((l) => ({ bundleId: id, ...l })) })
+        }
+    })
+
+    revalidatePath(`/admin/e/[slug]`, "page")
+    revalidatePath(`/e/${bundle.event.slug}`, "page")
+    return { success: true }
+}
+
+export async function deleteBundle(id: string) {
+    const bundle = await ownBundle(id)
+    // Orders keep their rows; the set menu is just no longer on the menu
+    await prisma.$transaction([
+        prisma.orderItem.updateMany({ where: { bundleId: id }, data: { bundleId: null } }),
+        prisma.bundleLine.deleteMany({ where: { bundleId: id } }),
+        prisma.bundle.delete({ where: { id } }),
+    ])
+    revalidatePath(`/admin/e/[slug]`, "page")
+    revalidatePath(`/e/${bundle.event.slug}`, "page")
+}
+
 export async function deleteAllMenuItems(eventId: string) {
     const session = await auth()
     if (!session?.user?.id) throw new Error("Unauthorized")
