@@ -1,24 +1,8 @@
-# ZestOrder on a VPS: app + Postgres + automatic HTTPS (Caddy).
+# ZestOrder on the VPS: just the app. Postgres and HTTPS (Caddy) come from the
+# shared stack in /opt/platform (deploy/platform/), which must be running first.
 #   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
 # See DEPLOY.md.
 services:
-  db:
-    image: postgres:16-alpine
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: zestorder
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.production}
-      POSTGRES_DB: zestorder
-    volumes:
-      - db_data:/var/lib/postgresql/data
-      - ./backups:/backups
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U zestorder -d zestorder"]
-      interval: 5s
-      timeout: 5s
-      retries: 20
-    # No published port: the database is only reachable from the app container.
-
   # Applies new database migrations on every deploy, then exits.
   migrate:
     build:
@@ -26,42 +10,27 @@ services:
       target: deps
     command: ["npx", "prisma", "migrate", "deploy"]
     environment:
-      DATABASE_URL: postgresql://zestorder:${POSTGRES_PASSWORD}@db:5432/zestorder
-    depends_on:
-      db:
-        condition: service_healthy
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env.production}
+    networks: [platform]
     restart: "no"
 
   app:
     build: .
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://zestorder:${POSTGRES_PASSWORD}@db:5432/zestorder
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env.production}
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env.production}
       NEXTAUTH_SECRET: ${AUTH_SECRET}
-      NEXTAUTH_URL: https://${DOMAIN}
+      NEXTAUTH_URL: https://${DOMAIN:?set DOMAIN in .env.production}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
     depends_on:
       migrate:
         condition: service_completed_successfully
+    networks:
+      platform:
+        # Caddy reaches the app by this name (deploy/platform/sites/zestorder.caddy)
+        aliases: [zestorder-app]
 
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    environment:
-      DOMAIN: ${DOMAIN:?set DOMAIN in .env.production}
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on:
-      - app
-
-volumes:
-  db_data:
-  caddy_data:
-  caddy_config:
+networks:
+  platform:
+    external: true

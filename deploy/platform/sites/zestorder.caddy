@@ -1,0 +1,8 @@
+# ZestOrder (the app container joins the "platform" network as zestorder-app)
+app-zestorder.bhimesh.de {
+	encode zstd gzip
+	request_body {
+		max_size 25MB
+	}
+	reverse_proxy zestorder-app:3000
+}

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Nightly backup of every app database (plus users/roles); keeps 14 days in /opt/platform/backups.
+set -eu
+cd /opt/platform
+mkdir -p backups
+day=$(date +%F)
+docker compose exec -T postgres pg_dumpall -U postgres --globals-only > "backups/_roles-$day.sql"
+for db in $(docker compose exec -T postgres psql -U postgres -Atc "SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'"); do
+	docker compose exec -T postgres pg_dump -U postgres -Fc "$db" > "backups/$db-$day.dump"
+done
+find backups -type f -mtime +14 -delete
