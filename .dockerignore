@@ -1,0 +1,12 @@
+.git
+.next
+node_modules
+landing-page
+tmp-docx
+*.docx
+*.pdf
+*.html
+.env*
+!.env.production.example
+npm-debug.log*
+.claude
