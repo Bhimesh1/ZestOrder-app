@@ -1,123 +1,104 @@
+import Link from "next/link"
+import { format } from "date-fns"
 import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
-import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
-import { PlusCircle, Calendar, Utensils, Users, ArrowRight, Settings } from "lucide-react"
-import Link from "next/link"
-import { Badge } from "@/components/ui/badge"
-import { format } from "date-fns"
+import { cn } from "@/lib/utils"
+import { AdminShell } from "@/components/admin/admin-shell"
 import { CreateEventButton } from "@/components/admin/create-event-button"
+import { StatusPill, STATUS_LABEL, type EventStatusValue } from "@/components/admin/status-pill"
 
-export default async function AdminDashboard() {
+const FILTERS: { key: "ALL" | EventStatusValue; label: string }[] = [
+    { key: "ALL", label: "All" },
+    { key: "PUBLISHED", label: STATUS_LABEL.PUBLISHED },
+    { key: "DRAFT", label: STATUS_LABEL.DRAFT },
+    { key: "LOCKED", label: STATUS_LABEL.LOCKED },
+]
+
+export default async function AdminDashboard({ searchParams }: { searchParams: Promise<{ status?: string }> }) {
     const session = await auth()
+    const { status } = await searchParams
+    const active = (FILTERS.find((f) => f.key === status)?.key ?? "ALL") as "ALL" | EventStatusValue
+
     const events = await prisma.event.findMany({
         where: { userId: session?.user?.id },
         orderBy: { createdAt: "desc" },
         include: {
-            _count: {
-                select: { menuItems: true, guestOrders: true },
-            },
+            _count: { select: { menuItems: true, guestOrders: true } },
         },
     })
 
+    const counts = {
+        ALL: events.length,
+        PUBLISHED: events.filter((e) => e.status === "PUBLISHED").length,
+        DRAFT: events.filter((e) => e.status === "DRAFT").length,
+        LOCKED: events.filter((e) => e.status === "LOCKED").length,
+    }
+    const visible = active === "ALL" ? events : events.filter((e) => e.status === active)
+
     return (
-        <div className="min-h-screen bg-slate-50">
-            <header className="bg-white border-b sticky top-0 z-10">
-                <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between">
-                    <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
-                        <Utensils className="h-6 w-6 text-indigo-600" />
-                        PartyOrder Admin
-                    </h1>
-                    <div className="flex items-center gap-4">
-                        <span className="text-sm text-slate-500 font-medium hidden sm:inline-block">
-                            {session?.user?.email}
-                        </span>
-                        <Link href="/api/auth/signout">
-                            <Button variant="ghost" size="sm">Logout</Button>
-                        </Link>
-                    </div>
+        <AdminShell>
+            <div className="flex flex-wrap items-end justify-between gap-4">
+                <div>
+                    <h1 className="text-[32px] font-medium tracking-[-0.03em]">Events</h1>
+                    <p className="mt-1.5 text-[15px] text-muted-foreground">Each event has its own menu, guest link and orders.</p>
                 </div>
-            </header>
+                <CreateEventButton />
+            </div>
 
-            <main className="max-w-7xl mx-auto px-4 py-8">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-8">
-                    <div>
-                        <h2 className="text-3xl font-extrabold text-slate-900 tracking-tight">Your Events</h2>
-                        <p className="text-slate-500 mt-1">Manage and track your party food orders.</p>
+            {events.length === 0 ? (
+                <div className="mt-10 flex flex-wrap items-center justify-between gap-6 rounded-[20px] bg-panel px-8 py-7">
+                    <div className="max-w-[520px]">
+                        <h2 className="text-[15px] font-medium">No events yet</h2>
+                        <p className="mt-1.5 leading-relaxed text-muted-foreground">Create your first event to start collecting orders. You can add the menu and share the link afterwards.</p>
                     </div>
-
                     <CreateEventButton />
                 </div>
-
-                {events.length === 0 ? (
-                    <Card className="border-dashed border-2 bg-transparent">
-                        <CardContent className="flex flex-col items-center justify-center py-16 text-center space-y-4">
-                            <div className="p-4 bg-indigo-50 rounded-full">
-                                <Calendar className="h-10 w-10 text-indigo-500" />
-                            </div>
-                            <div className="max-w-xs">
-                                <h3 className="text-lg font-semibold text-slate-900">No events found</h3>
-                                <p className="text-slate-500 mt-1">
-                                    Start by creating your first event to collect orders from your guests.
-                                </p>
-                            </div>
-                        </CardContent>
-                    </Card>
-                ) : (
-                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {events.map((event) => (
-                            <Link key={event.id} href={`/admin/e/${event.slug}`}>
-                                <Card className="group hover:shadow-xl transition-all duration-300 border-none ring-1 ring-slate-200 overflow-hidden cursor-pointer">
-                                    <CardHeader className="pb-3">
-                                        <div className="flex justify-between items-start mb-2">
-                                            <Badge variant={
-                                                event.status === "PUBLISHED" ? "default" :
-                                                    event.status === "LOCKED" ? "destructive" : "secondary"
-                                            } className="capitalize font-medium">
-                                                {event.status.toLowerCase()}
-                                            </Badge>
-                                            <span className="text-xs text-slate-400 font-medium">
-                                                {format(event.createdAt, "MMM d, yyyy")}
-                                            </span>
-                                        </div>
-                                        <CardTitle className="group-hover:text-indigo-600 transition-colors text-xl font-bold">
-                                            {event.title}
-                                        </CardTitle>
-                                        <CardDescription className="line-clamp-1 font-medium">
-                                            {event.restaurantName || "No restaurant set"}
-                                        </CardDescription>
-                                    </CardHeader>
-                                    <CardContent className="pb-6">
-                                        <div className="grid grid-cols-2 gap-4">
-                                            <div className="bg-slate-50 p-3 rounded-xl flex items-center gap-3">
-                                                <Utensils className="h-5 w-5 text-indigo-400" />
-                                                <div>
-                                                    <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Menu</p>
-                                                    <p className="font-bold text-slate-700">{event._count.menuItems} items</p>
-                                                </div>
-                                            </div>
-                                            <div className="bg-slate-50 p-3 rounded-xl flex items-center gap-3">
-                                                <Users className="h-5 w-5 text-emerald-400" />
-                                                <div>
-                                                    <p className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">Orders</p>
-                                                    <p className="font-bold text-slate-700">{event._count.guestOrders} guests</p>
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </CardContent>
-                                    <CardFooter className="bg-slate-50/50 py-3 border-t flex justify-between">
-                                        <div className="flex items-center gap-2 text-indigo-600 font-semibold text-sm">
-                                            Manage Event
-                                            <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition-transform" />
-                                        </div>
-                                        <Settings className="h-4 w-4 text-slate-400" />
-                                    </CardFooter>
-                                </Card>
+            ) : (
+                <>
+                    <nav aria-label="Filter by status" className="mt-8 flex flex-wrap gap-1.5">
+                        {FILTERS.map((f) => (
+                            <Link
+                                key={f.key}
+                                href={f.key === "ALL" ? "/admin" : `/admin?status=${f.key}`}
+                                aria-current={active === f.key ? "page" : undefined}
+                                className={cn(
+                                    "inline-flex h-9 items-center rounded-full px-3.5 text-[13px] font-medium",
+                                    active === f.key ? "bg-ink text-white" : "border border-line bg-white hover:bg-[#f7f7f5]"
+                                )}
+                            >
+                                {f.label} · {counts[f.key]}
                             </Link>
                         ))}
+                    </nav>
+
+                    <div className="mt-5 overflow-x-auto border-t border-[#eaeae8]">
+                        <div className="min-w-[640px]">
+                            <div className="grid grid-cols-[minmax(0,2.4fr)_minmax(0,1.1fr)_minmax(0,0.9fr)_minmax(0,1fr)_110px] gap-4 px-2 py-3 text-xs font-medium text-label">
+                                <span>Event</span><span>Status</span><span>Menu</span><span>Orders</span><span className="text-right">Created</span>
+                            </div>
+                            {visible.length === 0 && (
+                                <p className="border-t border-hair px-2 py-8 text-muted-foreground">No {STATUS_LABEL[active as EventStatusValue]?.toLowerCase()} events.</p>
+                            )}
+                            {visible.map((event) => (
+                                <Link
+                                    key={event.id}
+                                    href={`/admin/e/${event.slug}`}
+                                    className="grid grid-cols-[minmax(0,2.4fr)_minmax(0,1.1fr)_minmax(0,0.9fr)_minmax(0,1fr)_110px] items-center gap-4 rounded-lg border-t border-hair px-2 py-[18px] text-sm transition-colors hover:bg-[#fafaf9]"
+                                >
+                                    <span className="min-w-0">
+                                        <span className="block truncate text-[15px] font-medium">{event.title}</span>
+                                        <span className="mt-0.5 block truncate text-muted-foreground">{event.restaurantName || "No restaurant yet"}</span>
+                                    </span>
+                                    <span><StatusPill status={event.status as EventStatusValue} /></span>
+                                    <span className="text-[#555]">{event._count.menuItems} items</span>
+                                    <span className="text-[#555]">{event._count.guestOrders === 0 ? "—" : `${event._count.guestOrders} ${event._count.guestOrders === 1 ? "guest" : "guests"}`}</span>
+                                    <span className="text-right text-muted-foreground">{format(event.createdAt, "MMM d, yyyy")}</span>
+                                </Link>
+                            ))}
+                        </div>
                     </div>
-                )}
-            </main>
-        </div>
+                </>
+            )}
+        </AdminShell>
     )
 }

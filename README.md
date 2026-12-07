@@ -1,4 +1,4 @@
-# MenuRelay (PartyOrderApp)
+# ZestOrder
 
 A self-serve party / catering ordering system. A host creates an event, loads a menu, and shares one public link. Every guest picks their own dishes, spice level and notes — and the host gets a single consolidated PDF order summary to hand to the restaurant.
 

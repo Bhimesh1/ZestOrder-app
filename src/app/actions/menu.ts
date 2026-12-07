@@ -3,6 +3,7 @@
 import prisma from "@/lib/prisma"
 import { auth } from "@/auth"
 import { menuJsonSchema } from "@/lib/validations"
+import { normalizeMenuJson } from "@/lib/menu-import"
 import { revalidatePath } from "next/cache"
 import { DRINK_KEYWORDS, slugify } from "@/lib/utils"
 
@@ -48,7 +49,8 @@ export async function importMenuFromJson(eventId: string, json: any) {
     if (!session?.user?.id) throw new Error("Unauthorized")
 
     try {
-        const validated = menuJsonSchema.parse(json)
+        // Tolerate AI-style JSON: number codes, "14,50 €" prices, category names, duplicates…
+        const validated = menuJsonSchema.parse(normalizeMenuJson(json).menu)
 
         await prisma.$transaction(async (tx) => {
             // Strategy 1: Wipe + Replace
@@ -197,7 +199,7 @@ export async function importMenuFromJson(eventId: string, json: any) {
                     restaurantName: validated.restaurant || undefined
                 }
             })
-        })
+        }, { maxWait: 10_000, timeout: 120_000 })
 
         revalidatePath(`/admin/e/[slug]`, "page")
         return { success: true }
