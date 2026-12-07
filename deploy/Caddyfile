@@ -1,8 +1,29 @@
-# Caddy gets and renews the HTTPS certificate for $DOMAIN automatically.
+# Caddy gets and renews the HTTPS certificates for both sites automatically.
+
+# The app
 {$DOMAIN} {
 	encode zstd gzip
 	request_body {
 		max_size 25MB
 	}
 	reverse_proxy app:3000
+}
+
+# The landing page: static files from the ZestOrder repo, cloned into ./landing
+{$LANDING_DOMAIN} {
+	encode zstd gzip
+	root * /srv/landing
+
+	# Never serve repo internals
+	@private path /.git /.git/* /.env /.env.* /render.yaml /README* /.claude/*
+	respond @private 404
+
+	# /privacy -> privacy.html, /terms -> terms.html
+	try_files {path} {path}.html {path}/index.html
+	file_server
+
+	@assets path *.css *.js *.png *.jpg *.jpeg *.svg *.webp *.ico *.woff2
+	header @assets Cache-Control "public, max-age=86400"
+	header X-Content-Type-Options nosniff
+	header X-Frame-Options SAMEORIGIN
 }
