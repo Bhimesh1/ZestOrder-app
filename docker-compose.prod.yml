@@ -1,7 +1,7 @@
 # ZestOrder on the VPS: just the app. Postgres and HTTPS (Caddy) come from the
 # shared stack in /opt/platform (deploy/platform/), which must be running first.
 #   docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
-# See DEPLOY.md.
+# See docs/DEPLOYMENT.md.
 services:
   # Applies new database migrations on every deploy, then exits.
   migrate:

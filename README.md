@@ -1,31 +1,33 @@
 # ZestOrder
 
-A self-serve party / catering ordering system. A host creates an event, loads a menu, and shares one public link. Every guest picks their own dishes, spice level and notes — and the host gets a single consolidated PDF order summary to hand to the restaurant.
+**Group food orders for parties and events, sorted.** A host creates an event, brings in the restaurant's menu, and shares one link. Every guest picks their own dishes on their phone, with no app and no account. The host gets a live order list, a kitchen summary with every dish counted, and a PDF to send to the restaurant.
 
-- **App:** https://app-zestorder.bhimesh.de
-- **Website:** https://zestorder.bhimesh.de
-- **Repo:** https://github.com/Bhimesh1/menurelay
-- **Landing page:** https://github.com/Bhimesh1/menurelay-landing-page
+| | |
+|---|---|
+| **App** | https://app-zestorder.bhimesh.de |
+| **Website** | https://zestorder.bhimesh.de ([landing page repo](https://github.com/Bhimesh1/ZestOrder)) |
+| **This repo** | https://github.com/Bhimesh1/app-ZestOrder |
 
 ---
 
 ## Features
 
-**For the host (admin)**
-- Email + password accounts (NextAuth credentials), all `/admin/*` routes protected by middleware.
-- Create events with a unique public `slug`; status flow `DRAFT → PUBLISHED → LOCKED` (locked events stop accepting new guest orders).
-- Menu management: categories and sub-categories (self-referencing hierarchy), items with codes, prices, descriptions, images, veg/vegan flags, tags and per-item options/variants.
-- Bulk menu import from a JSON payload (validated with Zod, wipe-and-replace inside a transaction) plus text extraction from an uploaded PDF menu to speed up the first import.
-- Visibility toggles — hide individual items or whole categories from guests without deleting them.
-- Bundles / combos with their own lines and price.
-- Event settings: restaurant name, price display on/off, spice scale (German or Indian), and custom PDF header/address/report titles.
-- VIP mode: name a guest and set a message to trigger a celebration on the guest screen.
-- Orders tab with every guest order, plus a generated **master order summary PDF** (`@react-pdf/renderer`).
+### For the host
 
-**For guests**
-- Open `/e/<slug>`, browse the menu, add items with quantity, option, spice level and a note.
-- Orders are keyed by guest name per event, so a guest can come back and update their order.
-- Prices are snapshotted at order time so later menu edits don't rewrite past orders.
+- **Events with one public link.** Each event gets its own address (`/e/<slug>`) and moves through `DRAFT → PUBLISHED → LOCKED`. A locked event stops taking orders.
+- **Menu reading.** Upload a menu PDF or photos and Google Gemini turns it into dishes, categories and set menus. If the AI is busy or out of free quota, the menu is read without it: photos with text recognition in the browser, PDFs from their text layer. The host checks everything before guests see it. See [docs/MENU_IMPORT.md](docs/MENU_IMPORT.md).
+- **Add to a menu, or replace it.** Import a second page of a menu later. Dishes already on the menu (same code and name) are updated, new ones are added, and the host is told how many of each.
+- **Real menus.** Categories and sub-categories, dish codes, prices, descriptions, images, vegetarian and vegan labels, tags, sizes and options with their own prices, and set menus (several courses for one price).
+- **Hide without deleting.** Any dish, category or set menu can be hidden from guests.
+- **Orders tab.** Every guest's order, updated every 30 seconds, a search, and a kitchen summary that counts each dish across all guests.
+- **Kitchen PDF.** One click turns all orders into a PDF for the restaurant, with a custom header, address and titles.
+- **Event settings.** Restaurant name, show or hide prices, spice scale (German or Indian), and a "VIP" guest who gets a celebration message when ordering.
+
+### For guests
+
+- Open the link, browse the menu, choose quantity, option, spice level and a note.
+- Orders are saved under the guest's name, so a guest can come back and change their order.
+- Prices are copied into the order when it's placed, so later menu edits don't change past orders.
 
 ---
 
@@ -33,14 +35,59 @@ A self-serve party / catering ordering system. A host creates an event, loads a 
 
 | Layer | Choice |
 |---|---|
-| Framework | Next.js 16 (App Router, Server Actions) + React 19 |
+| Framework | Next.js 16 (App Router, Server Actions), React 19 |
 | Language | TypeScript |
-| Database | PostgreSQL 15 |
+| Database | PostgreSQL (16 in production, 15 for local development) |
 | ORM | Prisma 6 |
-| Auth | NextAuth v5 (credentials, bcrypt hashes) |
-| UI | Tailwind CSS 4, shadcn/ui, Radix primitives, lucide-react, framer-motion |
+| Auth | Auth.js / NextAuth v5, email and password (bcrypt hashes) |
+| UI | Tailwind CSS 4, shadcn/ui on Radix UI, lucide-react, Framer Motion, Sonner toasts |
 | Validation | Zod |
-| PDF | `@react-pdf/renderer` (generate), `pdf-parse` (import) |
+| Menu reading | Google Gemini (`@google/genai`), Tesseract.js (in-browser OCR), `pdf-parse` (PDF text) |
+| PDF output | `@react-pdf/renderer` |
+| Hosting | Docker on a Linux VPS, Caddy for HTTPS, shared PostgreSQL |
+
+---
+
+## Documentation
+
+| Document | What's in it |
+|---|---|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the app is put together: routes, server actions, auth, data model, request flows |
+| [docs/MENU_IMPORT.md](docs/MENU_IMPORT.md) | How menu reading works: the AI, the fallback without AI, the text parser, add vs replace |
+| [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) | How it runs on the VPS: the shared platform, Caddy, releases, backups, test copies |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Running it locally, environment variables, Prisma commands |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Ideas and planned work |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | How to help |
+
+---
+
+## Quick start
+
+Needs Node.js 20 or newer and Docker.
+
+```bash
+npm install
+docker compose up -d          # PostgreSQL 15 on port 5433
+```
+
+Create `.env` in the project root:
+
+```bash
+DATABASE_URL="postgresql://partyuser:partypassword@localhost:5433/partyorder"
+AUTH_SECRET="replace-me"      # openssl rand -base64 32
+NEXTAUTH_URL="http://localhost:3000"
+GEMINI_API_KEY=""             # optional, free key from https://aistudio.google.com/apikey
+```
+
+Then:
+
+```bash
+npx prisma migrate dev        # create the tables
+npx prisma db seed            # optional: a demo admin account
+npm run dev
+```
+
+Open http://localhost:3000, sign up, and create your first event. Full details are in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ---
 
@@ -48,168 +95,32 @@ A self-serve party / catering ordering system. A host creates an event, loads a 
 
 ```
 prisma/
-  schema.prisma        # data model
-  migrations/          # committed migration history
-  seed.ts              # upserts the default admin user
+  schema.prisma          data model
+  migrations/            migration history (applied on every deploy)
+  seed.ts                demo admin account for local development
 src/
   app/
-    actions/           # server actions (auth, events, menu, category, orders, pdf)
-    admin/             # host dashboard + /admin/e/[slug] event workspace
-    e/[slug]/          # public guest ordering page
-    api/auth/          # NextAuth route handler
-    login/  signup/
+    page.tsx             small welcome page with Start hosting / Log in
+    login/ signup/       sign-in pages
+    admin/               host dashboard and the event workspace (/admin/e/[slug])
+    e/[slug]/            the public guest ordering page
+    actions/             server actions: auth, events, menu, categories, orders, PDF text
+    api/auth/            Auth.js route handler
+    api/menu-ai/         uploads a menu to Gemini and returns menu JSON
   components/
-    admin/             # menu tab, orders tab, settings tab, PDF report
-    guest/             # guest menu client
-    ui/                # shadcn components
-  lib/                 # prisma client, zod schemas, utils
+    admin/               dashboard shell, menu, orders and settings tabs, kitchen summary, PDF
+    guest/               the guest menu and order flow
+    brand/               ZestOrder logo
+    ui/                  shadcn/ui components
+  lib/                   Prisma client, Zod schemas, menu import and parsing, OCR, helpers
   auth.ts auth.config.ts middleware.ts
-landing-page/          # static marketing site (separate git repo)
-docker-compose.yml     # local Postgres on port 5433
+deploy/platform/         the VPS's shared Postgres and Caddy setup
+Dockerfile               production image (Next.js standalone server)
+docker-compose.prod.yml  production: migrate + app on the VPS
+docker-compose.yml       local PostgreSQL for development
 ```
 
----
-
-## Getting started (fresh clone)
-
-**Prerequisites:** Node.js 20+ (developed on 24), Docker (or any local/remote PostgreSQL 15).
-
-### 1. Install dependencies
-
-```bash
-npm install
-```
-
-### 2. Start PostgreSQL
-
-```bash
-docker compose up -d
-```
-
-This runs Postgres 15 on **port 5433** with user `partyuser`, password `partypassword`, database `partyorder`.
-
-### 3. Create `.env`
-
-`.env` is gitignored, so a fresh clone has none. Create it in the project root:
-
-```bash
-DATABASE_URL="postgresql://partyuser:partypassword@localhost:5433/partyorder"
-NEXTAUTH_SECRET="replace-me-with-a-random-string"
-NEXTAUTH_URL="http://localhost:3000"
-```
-
-Generate a secret with `openssl rand -base64 32` (or `npx auth secret`).
-
-### 4. Set up the database
-
-```bash
-npx prisma migrate dev
-```
-
-See [Prisma commands](#prisma-commands) below for what to run in every other situation.
-
-### 5. Seed the admin user
-
-```bash
-npx prisma db seed
-```
-
-Creates / updates `admin@example.com` with password `adminpassword` — change these in `prisma/seed.ts` before using anywhere real.
-
-### 6. Run the app
-
-```bash
-npm run dev
-```
-
-- Host dashboard: http://localhost:3000/admin
-- Guest page: http://localhost:3000/e/&lt;event-slug&gt;
-
----
-
-## Prisma commands
-
-### Fresh start — new machine or empty database
-
-Run these in order after `npm install` and creating `.env`:
-
-```bash
-docker compose up -d
-```
-
-```bash
-npx prisma migrate dev
-```
-
-```bash
-npx prisma db seed
-```
-
-`migrate dev` on an empty database applies every migration in `prisma/migrations/` and runs `prisma generate` for you, so no separate generate step is needed.
-
-If the Prisma Client types look stale after a clone or a dependency install, regenerate them explicitly:
-
-```bash
-npx prisma generate
-```
-
-### After changing `schema.prisma`
-
-Create and apply a new migration (this also regenerates the client):
-
-```bash
-npx prisma migrate dev --name describe_your_change
-```
-
-### After pulling someone else's migrations
-
-```bash
-npx prisma migrate deploy
-```
-
-```bash
-npx prisma generate
-```
-
-### Wipe and rebuild the local database
-
-Drops the database, replays all migrations and re-runs the seed. **Deletes all local data.**
-
-```bash
-npx prisma migrate reset
-```
-
-### Check migration state
-
-```bash
-npx prisma migrate status
-```
-
-### Browse the data
-
-```bash
-npx prisma studio
-```
-
-### Production / deployed database
-
-Never run `migrate dev` or `migrate reset` against production. With `DATABASE_URL` pointing at the production database:
-
-```bash
-npx prisma migrate deploy
-```
-
-### Quick reference
-
-| Situation | Command |
-|---|---|
-| Fresh clone, empty DB | `npx prisma migrate dev` then `npx prisma db seed` |
-| Edited `schema.prisma` | `npx prisma migrate dev --name <change>` |
-| Pulled new migrations | `npx prisma migrate deploy` + `npx prisma generate` |
-| Client types out of sync | `npx prisma generate` |
-| Start local DB over | `npx prisma migrate reset` |
-| Inspect data | `npx prisma studio` |
-| Deploy to prod | `npx prisma migrate deploy` |
+The marketing website lives in its own repository: [Bhimesh1/ZestOrder](https://github.com/Bhimesh1/ZestOrder).
 
 ---
 
@@ -217,19 +128,11 @@ npx prisma migrate deploy
 
 | Script | What it does |
 |---|---|
-| `npm run dev` | Next.js dev server on :3000 |
+| `npm run dev` | Development server on http://localhost:3000 |
 | `npm run build` | Production build |
-| `npm start` | Production server on `$PORT` (used by Render) |
+| `npm start` | Production server on `$PORT` |
 | `npm run lint` | ESLint |
 
 ---
 
-## Deployment
-
-The app is deployed on Render against a hosted Postgres instance. Required environment variables: `DATABASE_URL`, `NEXTAUTH_SECRET`, `NEXTAUTH_URL` (set to the public URL). Run `npx prisma migrate deploy` as part of the release step so the deployed schema matches `prisma/migrations/`.
-
-The `landing-page/` folder is a static site (HTML/CSS/JS, no build step) tracked in its own repository — [menurelay-landing-page](https://github.com/Bhimesh1/menurelay-landing-page).
-
----
-
-Built by Bhimesh.
+Built by [Bhimesh Patil](https://www.linkedin.com/in/bhimesh-patil/).

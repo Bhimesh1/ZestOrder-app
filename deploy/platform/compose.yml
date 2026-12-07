@@ -1,6 +1,6 @@
 # Shared services for every app on this VPS: one Postgres and one Caddy (HTTPS).
 # Lives in /opt/platform on the server. Start or update with:  docker compose up -d
-# Apps join the "platform" network; see DEPLOY.md, "Adding another app".
+# Apps join the "platform" network; see docs/DEPLOYMENT.md, "Adding another app".
 name: platform
 
 services:

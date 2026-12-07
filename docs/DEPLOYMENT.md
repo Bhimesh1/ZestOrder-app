@@ -3,13 +3,49 @@
 | | Address | Where it runs |
 |---|---|---|
 | **App** (this repo) | https://app-zestorder.bhimesh.de | IONOS VPS, Docker, using the VPS's shared Postgres and Caddy |
-| **Landing page** (`landing-page` repo) | https://zestorder.bhimesh.de | Render, free static site |
+| **Landing page** ([`ZestOrder`](https://github.com/Bhimesh1/ZestOrder) repo) | https://zestorder.bhimesh.de | Render, free static site |
+
+---
+
+## How it runs
+
+```mermaid
+flowchart LR
+    V[Visitor] -->|HTTPS| CF[Cloudflare DNS<br/>DNS only, no proxy]
+    CF --> C
+    subgraph VPS["IONOS VPS (Docker)"]
+        C[Caddy<br/>ports 80 / 443<br/>automatic HTTPS] -->|zestorder-app:3000| A[ZestOrder app<br/>Next.js standalone]
+        M[migrate<br/>runs once per deploy] --> P
+        A --> P[(PostgreSQL 16<br/>one database per app<br/>no public port)]
+        B[backup-all<br/>cron, 03:00] --> P
+    end
+    A -->|menu files| G[Google Gemini]
+```
+
+- **One request:** Cloudflare only answers the DNS lookup. The browser connects straight to **Caddy** on the VPS, which holds the HTTPS certificate (from Let's Encrypt, renewed automatically), compresses responses, allows uploads up to 25 MB, and forwards to the app container by its network name `zestorder-app`.
+- **The app** is the Next.js standalone server from the [`Dockerfile`](../Dockerfile), running as a non-root user. It has no published port: only Caddy can reach it, over the Docker network `platform`.
+- **The database** is the shared PostgreSQL 16 container. ZestOrder has its own database and its own database user (`zestorder`), which can't see other apps' data. Postgres has no published port either.
+- **Each deploy** first runs the one-off **`migrate`** container (`prisma migrate deploy`). The new app container only starts once migrations have succeeded, so the app never runs against an older schema.
+- **Secrets** live in `/opt/zestorder/.env.production` on the server (never in git): `DATABASE_URL`, `AUTH_SECRET`, `GEMINI_API_KEY`, `DOMAIN`.
+
+### Releasing a change
+
+1. Work on a branch, then merge it into `main` on GitHub.
+2. On the server, pull and rebuild ([1.7](#17-deploy-an-update)):
+
+   ```bash
+   ssh <vps> 'cd /opt/zestorder && git pull && docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build'
+   ```
+
+3. Docker builds the new image while the old container keeps serving, runs the migrations, then swaps the app container. Expect a few seconds of downtime during the swap.
+
+For a risky change, check it on a test copy first ([1.11](#111-test-copy-before-a-risky-release)).
 
 ---
 
 ## 1. The VPS: one shared Postgres and Caddy, many apps
 
-The VPS is set up so more apps can run on it later. Shared services live in `/opt/platform` (from [`deploy/platform/`](deploy/platform/)); each app lives in its own folder and brings only its own containers.
+The VPS is set up so more apps can run on it later. Shared services live in `/opt/platform` (from [`deploy/platform/`](../deploy/platform/)); each app lives in its own folder and brings only its own containers.
 
 ```
 /opt/platform              shared, started once
@@ -171,6 +207,103 @@ cd /opt/platform
 docker run --rm postgres:16-alpine pg_dump -Fc "PASTE_EXTERNAL_URL_HERE" > backups/from-render.dump
 docker compose exec -T postgres pg_restore -U postgres -d zestorder --clean --if-exists --no-owner --role=zestorder < backups/from-render.dump
 ```
+
+### 1.11 Test copy before a risky release
+
+A throwaway copy of the app with its own empty database, next to the real one, reachable only through an SSH tunnel. Use it to try a change on the real server before releasing it.
+
+**1. Copy the code you want to test** (from your machine, in the repo; `git add` the files you changed first):
+
+```bash
+git archive $(git write-tree) | ssh <vps> 'rm -rf /opt/zestorder-test && mkdir -p /opt/zestorder-test && tar -x -C /opt/zestorder-test'
+```
+
+**2. On the server, give it a database and a secret:**
+
+```bash
+cd /opt/zestorder-test
+/opt/platform/bin/new-app-db zestorder_test > .env.test
+echo "AUTH_SECRET=$(openssl rand -hex 32)" >> .env.test
+```
+
+**3. Create `/opt/zestorder-test/compose.test.yml`.** It is like the production file, but with its own project name, no Caddy alias, the AI switched off, and the app on a local-only port:
+
+```yaml
+name: zestorder-test
+services:
+  migrate:
+    build: { context: ., target: deps }
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+    networks: [platform]
+    restart: "no"
+  app:
+    build: .
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      AUTH_SECRET: ${AUTH_SECRET}
+      NEXTAUTH_SECRET: ${AUTH_SECRET}
+      NEXTAUTH_URL: http://localhost:3001
+    ports: ["127.0.0.1:3001:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    networks: [platform]
+networks:
+  platform:
+    external: true
+```
+
+**4. Start it, and open a tunnel from your machine:**
+
+```bash
+docker compose -f compose.test.yml --env-file .env.test up -d --build     # on the server
+ssh -N -L 3001:127.0.0.1:3001 <vps>                                        # on your machine
+```
+
+Open http://localhost:3001 and sign up with a test account.
+
+**5. Remove it afterwards:**
+
+```bash
+cd /opt/zestorder-test && docker compose -f compose.test.yml --env-file .env.test down --rmi local -v
+cd /opt/platform && docker compose exec -T postgres psql -U postgres -c "DROP DATABASE IF EXISTS zestorder_test;" -c "DROP ROLE IF EXISTS zestorder_test;"
+rm -rf /opt/zestorder-test
+```
+
+### 1.12 Logs and troubleshooting
+
+```bash
+cd /opt/zestorder
+docker compose -f docker-compose.prod.yml --env-file .env.production ps              # is everything up?
+docker compose -f docker-compose.prod.yml --env-file .env.production logs -f app     # app logs
+docker compose -f docker-compose.prod.yml --env-file .env.production logs migrate    # last migration run
+cd /opt/platform && docker compose logs -f caddy                                      # certificates, proxy errors
+```
+
+| Symptom | Where to look |
+|---|---|
+| Site doesn't load, certificate error | Caddy logs. Check the DNS record is **DNS only** and ports 80/443 are open (1.1, 1.2) |
+| `502 Bad Gateway` | The app container is down or still starting: `ps` and the app logs |
+| Deploy stops with the app not starting | The `migrate` logs: a migration failed, so the app was not started |
+| Signed out after every deploy, or sign-in loops | `AUTH_SECRET` changed or is missing in `.env.production` |
+| "AI reading isn't set up yet" | `GEMINI_API_KEY` is missing in `.env.production`. Add it and run `up -d` again |
+| AI often busy | Free-tier limits. The app falls back to reading without AI; see [MENU_IMPORT.md](MENU_IMPORT.md) |
+| Build killed, out of memory | Add swap (1.3) |
+
+### 1.13 Rolling back
+
+Code can be rolled back by checking out an earlier commit and rebuilding:
+
+```bash
+cd /opt/zestorder
+git log --oneline -5
+git checkout <good-commit>
+docker compose -f docker-compose.prod.yml --env-file .env.production up -d --build
+git checkout main            # once the fix is merged, go back to following main
+```
+
+Migrations are **not** undone by this. If a release changed the database, restore the backup taken before it instead (1.9).
 
 ---
 
