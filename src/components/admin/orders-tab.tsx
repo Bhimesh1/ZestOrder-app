@@ -76,7 +76,7 @@ export function OrdersTab({ event, orders }: { event: any, orders: any[] }) {
             return acc
         }, {} as Record<string, TotalItem>)
 
-        return Object.values(itemTotals).sort((a: TotalItem, b: TotalItem) => a.code.localeCompare(b.code))
+        return Object.values(itemTotals).sort((a: TotalItem, b: TotalItem) => a.code.localeCompare(b.code, undefined, { numeric: true }))
     }, [orders])
 
     const orderTotal = (order: any) => order.items.reduce((s: number, item: any) => s + (getPrice(item) * item.qty), 0)

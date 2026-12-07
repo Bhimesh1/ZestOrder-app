@@ -44,6 +44,8 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
     const [isDeletingAll, setIsDeletingAll] = useState(false)
     const [bulkMode, setBulkMode] = useState<"text" | "json">("text") // how importText is parsed
     const [importTab, setImportTab] = useState<"ai" | "json">("ai")
+    // With a menu already there, importing adds to it unless the host picks "Replace"
+    const [importMode, setImportMode] = useState<"add" | "replace">("add")
     const [validationErrors, setValidationErrors] = useState<any[]>([])
     // The same menu as text and as JSON, made when switching tabs, so switching back gives the
     // exact original again. `base` is the one the user had first.
@@ -347,6 +349,26 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
         setIsImporting(true)
         setValidationErrors([])
 
+        const mode = hasMenu ? importMode : "replace"
+        const imported = (answer: Awaited<ReturnType<typeof importMenuFromJson>>, dishes: number, sets: number) => {
+            const res = "added" in answer ? answer : { added: dishes + sets, updated: 0, recoded: [] }
+            if (mode === "replace") {
+                toast.success(`Imported ${countLabel(dishes, sets)}`)
+            } else {
+                const added = res.added ?? 0
+                toast.success(`Added ${added} to the menu${res.updated ? `, updated ${res.updated} that ${res.updated === 1 ? "was" : "were"} already on it` : ""}`, {
+                    description: res.recoded?.length
+                        ? `Codes already used, so given new ones: ${res.recoded.slice(0, 4).map((r) => `${r.name} ${r.from} → ${r.to}`).join(", ")}${res.recoded.length > 4 ? ` and ${res.recoded.length - 4} more` : ""}.`
+                        : undefined,
+                    duration: res.recoded?.length ? 10000 : 4000,
+                })
+            }
+            setImportText("")
+            setConverted(null)
+            setIsBulkImportOpen(false)
+            router.refresh()
+        }
+
         // Text made from JSON and not changed since: import the JSON, which keeps sizes and diet labels
         const fromJson = bulkMode === "text" && converted?.base === "json" && importText === converted.text
         const jsonText = fromJson ? converted.json : importText
@@ -359,7 +381,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                     toast.error("Couldn’t read the JSON")
                     return
                 }
-                const res = await importMenuFromJson(eventId, parsed.data)
+                const res = await importMenuFromJson(eventId, parsed.data, mode)
 
                 if (res.errorType === "SCHEMA") {
                     setValidationErrors(res.issues)
@@ -368,11 +390,7 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                     toast.error(res.message || "Import failed")
                 } else {
                     const menu = normalizeMenuJson(parsed.data).menu
-                    toast.success(`Imported ${countLabel(menu.items.length, menu.bundles.length)}`)
-                    setImportText("")
-                    setConverted(null)
-                    setIsBulkImportOpen(false)
-                    router.refresh()
+                    imported(res, menu.items.length, menu.bundles.length)
                 }
             } else {
                 const json = menuTextToJson(importText)
@@ -381,15 +399,11 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                     return
                 }
 
-                const res = await importMenuFromJson(eventId, json)
+                const res = await importMenuFromJson(eventId, json, mode)
                 if (res.errorType) {
                     toast.error(res.message || "Import failed")
                 } else {
-                    toast.success(`Imported ${countLabel(json.items.length, json.bundles.length)}`)
-                    setImportText("")
-                    setConverted(null)
-                    setIsBulkImportOpen(false)
-                    router.refresh()
+                    imported(res, json.items.length, json.bundles.length)
                 }
             }
         } catch (error: any) {
@@ -498,6 +512,14 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
         return { total: items.length + bundles.length, label: countLabel(items.length, bundles.length) }
     }, [bulkMode, importText])
     const textCount = textFound.total
+
+    const hasMenu = items.length + initialBundles.length > 0
+    const found = bulkMode === "json" ? (jsonCheck?.ok ? countLabel(jsonCheck.items, jsonCheck.bundles) : "") : textCount > 0 ? textFound.label : ""
+    const importLabel = !hasMenu
+        ? found ? `Import ${found}` : "Import"
+        : importMode === "add"
+            ? found ? `Add ${found}` : "Add to menu"
+            : found ? `Replace menu with ${found}` : "Replace menu"
 
     // The JSON tab shows the menu as JSON, the other tab as text: switching tabs converts it
     const switchImportTab = (tab: "ai" | "json") => {
@@ -899,7 +921,9 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                     <DialogHeader className="border-b border-[#eeeeec] px-8 pt-7 pb-5 text-left">
                         <DialogTitle className="text-2xl">Import menu</DialogTitle>
                         <DialogDescription className="mt-1.5">
-                            Bring in the whole menu at once. Importing replaces the current menu.
+                            {hasMenu
+                                ? "Add dishes to your menu, for example from another page of it, or replace the whole menu."
+                                : "Bring in the whole menu at once."}
                         </DialogDescription>
                         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                             <div role="radiogroup" aria-label="How to import" className="inline-flex gap-1 rounded-full bg-secondary p-1">
@@ -1066,20 +1090,39 @@ export function MenuTab({ eventId, initialItems, initialBundles, initialMenuJson
                         )}
                     </div>
 
-                    <DialogFooter className="border-t border-[#eeeeec] px-8 py-5">
-                        <Button variant="ghost" onClick={() => setIsBulkImportOpen(false)}>Cancel</Button>
-                        <Button
-                            onClick={handleImport}
-                            disabled={isImporting || !importText.trim() || (bulkMode === "json" ? !jsonCheck?.ok : textCount === 0)}
-                        >
-                            {readingStatus
-                                ? "Reading…"
-                                : isImporting
-                                ? "Importing…"
-                                : bulkMode === "json"
-                                    ? jsonCheck?.ok ? `Replace menu with ${countLabel(jsonCheck.items, jsonCheck.bundles)}` : "Replace menu"
-                                    : textCount > 0 ? `Replace menu with ${textFound.label}` : "Replace menu"}
-                        </Button>
+                    <DialogFooter className="items-center border-t border-[#eeeeec] px-8 py-5 sm:justify-between">
+                        {hasMenu ? (
+                            <div role="radiogroup" aria-label="What importing does" className="inline-flex gap-1 self-start rounded-full bg-secondary p-1 sm:self-auto">
+                                {([["add", "Add to menu"], ["replace", "Replace menu"]] as const).map(([value, label]) => (
+                                    <button
+                                        key={value}
+                                        type="button"
+                                        role="radio"
+                                        aria-checked={importMode === value}
+                                        onClick={() => setImportMode(value)}
+                                        className={cn(
+                                            "inline-flex h-8 items-center rounded-full px-3.5 text-[13px] font-medium transition-colors",
+                                            importMode === value ? "bg-white text-ink shadow-[0_1px_3px_rgba(0,0,0,0.12)]" : "text-[#555] hover:text-ink"
+                                        )}
+                                    >
+                                        {label}
+                                    </button>
+                                ))}
+                            </div>
+                        ) : <span />}
+                        <div className="flex gap-2">
+                            <Button variant="ghost" onClick={() => setIsBulkImportOpen(false)}>Cancel</Button>
+                            <Button
+                                onClick={handleImport}
+                                disabled={isImporting || !importText.trim() || (bulkMode === "json" ? !jsonCheck?.ok : textCount === 0)}
+                            >
+                                {readingStatus
+                                    ? "Reading…"
+                                    : isImporting
+                                    ? "Importing…"
+                                    : importLabel}
+                            </Button>
+                        </div>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
